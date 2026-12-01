@@ -22,5 +22,16 @@ namespace NeoHub.Services.Settings
             Order = 10)]
         [Range(1, 65535)]
         public int ListenPort { get; set; } = ConnectionSettings.DefaultListenPort;
+
+        /// <summary>
+        /// Arm Home (Stay) and Night from Home Assistant / Homebridge with no entry delay, as the
+        /// keypad's [*][9] does: Delay zones then alarm at once. Away keeps its entry delay.
+        /// </summary>
+        [Display(
+            Name = "Home and Night without entry delay",
+            Description = "Arm Home and Night from Home Assistant or Homebridge with no entry delay, so Delay zones alarm at once. Away keeps its entry delay.",
+            GroupName = "Arming",
+            Order = 20)]
+        public bool HomeAndNightNoEntryDelay { get; set; }
     }
 }

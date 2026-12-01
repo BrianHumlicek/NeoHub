@@ -1,8 +1,11 @@
 using System.Buffers;
 using System.Net.WebSockets;
 using System.Text.Json;
+using DSC.TLink.ITv2.Enumerations;
+using Microsoft.Extensions.Options;
 using NeoHub.Api.WebSocket.Models;
 using NeoHub.Services;
+using NeoHub.Services.Settings;
 
 namespace NeoHub.Api.WebSocket
 {
@@ -20,6 +23,7 @@ namespace NeoHub.Api.WebSocket
         private readonly IPanelCommandService _commandService;
         private readonly TimeProvider _time;
         private readonly ILogger<PanelWebSocketHandler> _logger;
+        private readonly IOptionsMonitor<ApplicationSettings>? _settings;
         private readonly CancellationToken _stopping;
 
         public PanelWebSocketHandler(
@@ -27,7 +31,8 @@ namespace NeoHub.Api.WebSocket
             IPanelCommandService commandService,
             TimeProvider time,
             ILogger<PanelWebSocketHandler> logger,
-            IHostApplicationLifetime? lifetime = null)
+            IHostApplicationLifetime? lifetime = null,
+            IOptionsMonitor<ApplicationSettings>? settings = null)
         {
             // Clients are closed as soon as shutdown begins, so they never hold Kestrel's
             // graceful-shutdown wait open.
@@ -36,7 +41,20 @@ namespace NeoHub.Api.WebSocket
             _commandService = commandService;
             _time = time;
             _logger = logger;
+            _settings = settings;
         }
+
+        /// <summary>
+        /// The panel arming mode for an arm request. With <paramref name="noEntryDelay"/>, Home and
+        /// Night arm without entry delay (Delay zones alarm at once); Away always keeps it.
+        /// </summary>
+        public static ArmingMode ArmingModeFor(ArmCommandMessage command, bool noEntryDelay) => command switch
+        {
+            ArmAwayMessage => ArmingMode.AwayArm,
+            ArmHomeMessage => noEntryDelay ? ArmingMode.StayArmWithNoEntryDelay : ArmingMode.StayArm,
+            ArmNightMessage => noEntryDelay ? ArmingMode.NightArmWithNoEntryDelay : ArmingMode.NightArm,
+            _ => throw new ArgumentException($"Not an arm request: {command.GetType().Name}", nameof(command)),
+        };
 
         public async Task HandleConnectionAsync(HttpContext context)
         {
@@ -153,16 +171,9 @@ namespace NeoHub.Api.WebSocket
                         _hub.RequestFullState(client.Id);
                         break;
 
-                    case ArmAwayMessage armAway:
-                        await ArmAsync(client, armAway, DSC.TLink.ITv2.Enumerations.ArmingMode.AwayArm);
-                        break;
-
-                    case ArmHomeMessage armHome:
-                        await ArmAsync(client, armHome, DSC.TLink.ITv2.Enumerations.ArmingMode.StayArm);
-                        break;
-
-                    case ArmNightMessage armNight:
-                        await ArmAsync(client, armNight, DSC.TLink.ITv2.Enumerations.ArmingMode.NightArm);
+                    case ArmAwayMessage or ArmHomeMessage or ArmNightMessage:
+                        var arm = (ArmCommandMessage)message;
+                        await ArmAsync(client, arm, ArmingModeFor(arm, _settings?.CurrentValue.HomeAndNightNoEntryDelay ?? false));
                         break;
 
                     case DisarmMessage disarm:
@@ -191,10 +202,10 @@ namespace NeoHub.Api.WebSocket
             }
         }
 
-        private async Task ArmAsync(WebSocketClient client, ArmCommandMessage command, DSC.TLink.ITv2.Enumerations.ArmingMode mode)
+        private async Task ArmAsync(WebSocketClient client, ArmCommandMessage command, ArmingMode mode)
         {
-            _logger.LogInformation("Client {ClientId} → {Command}: Session={SessionId}, Partition={Partition}",
-                client.Id, command.GetType().Name, command.SessionId, command.PartitionNumber);
+            _logger.LogInformation("Client {ClientId} → {Command}: Session={SessionId}, Partition={Partition}, Mode={Mode}",
+                client.Id, command.GetType().Name, command.SessionId, command.PartitionNumber, mode);
             Report(client, await _commandService.ArmAsync(command.SessionId, command.PartitionNumber, mode, command.Code), "Command failed");
         }
 
