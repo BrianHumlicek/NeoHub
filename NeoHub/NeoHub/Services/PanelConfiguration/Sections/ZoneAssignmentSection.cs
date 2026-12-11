@@ -109,23 +109,15 @@ public class ZoneAssignmentSection : IConfigSection
     public async Task<SectionResult> WriteAsync(SendSectionWrite send, int partition, bool[] zones, CancellationToken ct)
     {
         int maxZones = _capabilities.MaxZones;
-        int bytesPerPartition = (maxZones + 7) / 8;
+        var data = EncodeZones(zones, maxZones);
 
-        for (int byteIdx = 0; byteIdx < bytesPerPartition; byteIdx++)
+        for (int byteIdx = 0; byteIdx < data.Length; byteIdx++)
         {
-            byte bitmap = 0;
-            for (int bit = 0; bit < 8; bit++)
-            {
-                int zoneIndex = byteIdx * 8 + bit;
-                if (zoneIndex < zones.Length && zones[zoneIndex])
-                    bitmap |= (byte)(0x80 >> bit);
-            }
-
             var result = await send(
                 new SectionWrite
                 {
                     SectionAddress = [(ushort)(200 + partition), (ushort)(1 + byteIdx)],
-                    SectionData = [bitmap]
+                    SectionData = [data[byteIdx]]
                 }, ct);
 
             if (!result.Success)
@@ -229,12 +221,24 @@ public class ZoneAssignmentSection : IConfigSection
                 int zoneIndex = byteIndex * 8 + bit;
                 if (zoneIndex >= maxZones) return;
 
-                _assignments[partitionIndex, zoneIndex] = (bitmap & (0x80 >> bit)) != 0;
+                _assignments[partitionIndex, zoneIndex] = (bitmap & ZoneBitMask(bit)) != 0;
             }
         }
     }
 
     private byte[] EncodeBitmap(int partitionIndex, int maxZones)
+    {
+        var zones = new bool[maxZones];
+        for (int z = 0; z < maxZones; z++)
+            zones[z] = _assignments[partitionIndex, z];
+        return EncodeZones(zones, maxZones);
+    }
+
+    /// <summary>
+    /// Encodes zone flags (index 0 = zone 1) into the panel's bitmap layout.
+    /// Shared by <see cref="EncodeBitmap"/> and <see cref="WriteAsync"/> so reads and writes cannot disagree.
+    /// </summary>
+    private static byte[] EncodeZones(bool[] zones, int maxZones)
     {
         int bytesPerPartition = (maxZones + 7) / 8;
         var data = new byte[bytesPerPartition];
@@ -245,12 +249,19 @@ public class ZoneAssignmentSection : IConfigSection
             for (int bit = 0; bit < 8; bit++)
             {
                 int zoneIndex = byteIndex * 8 + bit;
-                if (zoneIndex < maxZones && _assignments[partitionIndex, zoneIndex])
-                    bitmap |= (byte)(0x80 >> bit);
+                if (zoneIndex < maxZones && zoneIndex < zones.Length && zones[zoneIndex])
+                    bitmap |= ZoneBitMask(bit);
             }
             data[byteIndex] = bitmap;
         }
 
         return data;
     }
+
+    /// <summary>
+    /// Bitmaps in sections [201]+ are LSB-first: bit 0 (0x01) of subsection 001 is zone 1,
+    /// bit 7 (0x80) is zone 8, bit 0 of subsection 002 is zone 9 (issue #56).
+    /// Confirmed with the OEM DLS software: unassigning zone 8 clears 0x80 of the first byte.
+    /// </summary>
+    private static byte ZoneBitMask(int bit) => (byte)(1 << bit);
 }
