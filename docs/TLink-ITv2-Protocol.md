@@ -671,7 +671,9 @@ Server Node (You)              Alarm Panel (Remote)
 
 4. **Send OpenSession** (unencrypted):
    - **Must** use the same `EncryptionType` received in step 1
-   - Other parameters: typically mirror what was received (echoing back works)
+   - Mirror the panel's `DeviceType`, `DeviceID`, `FirmwareVersion`, `ProtocolVersion` and buffer sizes
+   - Use a **new** command sequence (this is our command, not a reply)
+   - Send `Unknown` as `00 00` and **no trailing bytes**, even if the panel sent something else (see [OpenSession Payload](#opensession-payload))
    - Synchronous command transaction
 5. **Receive CommandResponse** (unencrypted)
 6. **Send SimpleAck** (unencrypted)
@@ -706,7 +708,44 @@ Server Node (You)              Alarm Panel (Remote)
 - **Only the initial handshake is unencrypted**; all other communication is encrypted
 - **Encryption type must match** between the two `OpenSession` messages
 - **Asymmetric activation**: Outbound encryption activates after receiving first `RequestAccess`, inbound encryption activates after sending second `RequestAccess`
-- **Echo strategy**: Responding with the same `OpenSession` parameters received has been observed to work
+- **Echo strategy**: Mirror the panel's `OpenSession` parameters, but clear `Unknown` to `00 00` and drop any trailing bytes. A verbatim echo is rejected by TL280 firmware 5.63 (see below)
+
+#### OpenSession Payload
+
+Field layout after the 2-byte command `06 0A`, as parsed by `OpenSession.cs`:
+
+| Bytes | Field | Notes |
+|---|---|---|
+| 1 | CommandSequence | |
+| 1 | DeviceType | `02` = DSC interface communicator module |
+| 2 | DeviceID | |
+| 2 | FirmwareVersion | e.g. `05 63` = 5.63 |
+| 2 | ProtocolVersion | e.g. `02 23` |
+| 2 | TxBufferSize | Big endian |
+| 2 | RxBufferSize | Big endian |
+| 2 | Unknown | Meaning not confirmed |
+| 1 | EncryptionType | `01` = Type1, `02` = Type2 |
+| 0+ | Trailing data | Not sent by every firmware. Captured as `TrailingData` and logged, never echoed |
+
+**TL280 firmware 5.63** (issue #48, HS2032 1.37, TL2803G 5.63) sends `Unknown = 00 02` followed by 4 trailing bytes:
+
+```
+Panel:  19-00-00-06-0A-DC-02-03-2B-05-63-02-23-02-00-02-00-00-02-01-03-03-02-01-E3-5C
+Fields: length 19 | seq 00 00 | command 06 0A | cmdseq DC | type 02 | id 03 2B | fw 05 63
+        protocol 02 23 | tx 02 00 | rx 02 00 | Unknown 00 02 | encryption 01
+        trailing 03 03 02 01 | crc E3 5C
+```
+
+Echoing that `OpenSession` with `Unknown = 00 02` but without the trailing bytes is rejected with `CommandError` / `InvalidCommandLength`, and the panel retries forever:
+
+```
+Rejected: 15-02-00-06-0A-DD-02-03-2B-05-63-02-23-02-00-02-00-00-02-01-DE-CE
+Accepted: 15-02-00-06-0A-DD-02-03-2B-05-63-02-23-02-00-02-00-00-00-01-B8-AC  (Unknown = 00 00)
+```
+
+The accepted form matches a fix reported working on firmware 5.62 and 5.63 in LawPaul/HA_DSC_Neo_ITv2 issue #2. Not yet confirmed against NeoHub on real 5.63 hardware.
+
+Unconfirmed hypothesis: `Unknown = 00 02` announces that extra data follows, and the trailing bytes `03 03 02 01` are a count (3) followed by supported encryption types 3, 2, 1. NeoHub does not implement an encryption type 3. The fix relies on the panel falling back to the `EncryptionType` it put in the message (Type1 in the #48 trace).
 - **Immediate application**: Encryption applies immediately after configuration, including within the same command transaction
 
 ### Command/Response Pattern

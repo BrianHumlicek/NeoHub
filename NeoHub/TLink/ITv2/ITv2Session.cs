@@ -178,14 +178,21 @@ internal sealed class ITv2Session : IITv2Session
 
         _commandSequence = openSession.CommandSequence;
 
-        _logger.LogInformation("Handshake: OpenSession with encryption type {Type}", openSession.EncryptionType);
+        _logger.LogInformation(
+            "Handshake: OpenSession with encryption type {Type}, firmware {Firmware}, Unknown {Unknown}, trailing data {TrailingData} ({TrailingLength} bytes)",
+            openSession.EncryptionType,
+            new HexBytes(openSession.FirmwareVersion),
+            new HexBytes(openSession.Unknown),
+            new HexBytes(openSession.TrailingData),
+            openSession.TrailingData.Length);
         // 2. Send CommandResponse
         await AckInboundCommandAsync(openSession.CommandSequence, initialPacket.SenderSequence);
         // 3. Receive SimpleAck
         await ReceivePacketAsync(ct);
 
         // Steps 4-6: Us → Panel: Echo OpenSession command transaction
-        await SendCommandAsync(openSession);
+        // CreateEcho clears Unknown and drops TrailingData (TL280 5.63 rejects a verbatim echo, issue #48)
+        await SendCommandAsync(openSession.CreateEcho());
 
         // Initialize encryption handler (not yet active on the wire)
         SetEncryptionHandler(openSession.EncryptionType);
@@ -454,7 +461,7 @@ internal sealed class ITv2Session : IITv2Session
 
     #region Serialization
 
-    private byte[] SerializePacket(ITv2Packet packet)
+    internal static byte[] SerializePacket(ITv2Packet packet)
     {
         var bytes = new List<byte>
         ([
