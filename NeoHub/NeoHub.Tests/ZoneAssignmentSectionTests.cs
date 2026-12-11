@@ -133,6 +133,49 @@ public class ZoneAssignmentSectionTests
         }
     }
 
+    [Fact]
+    public async Task ReadAsync_works_on_a_fresh_section()
+    {
+        // Single-partition read without a prior ReadAllAsync or Import. Used to throw
+        // IndexOutOfRangeException because the assignment table started out 0 x 0.
+        var section = new ZoneAssignmentSection(Capabilities);
+        var panel = new Dictionary<ushort, byte> { [1] = 0x01, [2] = 0x80 };
+        var requested = new List<ushort[]>();
+
+        await section.ReadAsync((request, _) =>
+        {
+            requested.Add(request.SectionAddress);
+            return Task.FromResult<SectionReadResponse?>(new SectionReadResponse
+            {
+                SectionAddress = request.SectionAddress,
+                SectionData = [panel[request.SectionAddress[1]]],
+            });
+        }, partition: 2, CancellationToken.None);
+
+        Assert.Equal(new[] { new ushort[] { 202, 1 }, new ushort[] { 202, 2 } }, requested);
+        Assert.Equal(new[] { 1, 16 }, AssignedZones(section, 2));
+        Assert.Empty(AssignedZones(section, 1));
+    }
+
+    [Fact]
+    public async Task A_fresh_section_behaves_as_nothing_assigned()
+    {
+        var section = new ZoneAssignmentSection(Capabilities);
+        var writes = new List<byte[]>();
+
+        Assert.Empty(section.Items);
+        Assert.Equal(new byte[] { 0x00, 0x00 }, section.ExportItem(1));
+        Assert.Equal(new byte[4], section.Export());
+        Assert.EndsWith("(none)", section.FormatItemValue(1));
+        var result = await section.WriteItemAsync((request, _) =>
+        {
+            writes.Add(request.SectionData);
+            return Task.FromResult(new SectionResult(true));
+        }, item: 1, CancellationToken.None);
+        Assert.True(result.Success);
+        Assert.Equal(new[] { new byte[] { 0x00 }, new byte[] { 0x00 } }, writes);
+    }
+
     private static int[] AssignedZones(ZoneAssignmentSection section, int partition) =>
         section.Items.SingleOrDefault(i => i.Partition == partition).Zones ?? [];
 }

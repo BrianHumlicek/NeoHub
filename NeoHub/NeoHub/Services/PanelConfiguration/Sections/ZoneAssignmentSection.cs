@@ -11,7 +11,9 @@ namespace NeoHub.Services.PanelConfiguration.Sections;
 public class ZoneAssignmentSection : IConfigSection
 {
     private readonly PanelCapabilities _capabilities;
-    private bool[,] _assignments = new bool[0, 0]; // [partition, zone] both 0-indexed
+    // [partition, zone] both 0-indexed. Always sized MaxPartitions x MaxZones, so every method
+    // works before the first read; all false means nothing assigned.
+    private bool[,] _assignments;
 
     public string DisplayName => "Zone Assignment";
     public bool IsSupported => true;
@@ -53,6 +55,7 @@ public class ZoneAssignmentSection : IConfigSection
     public ZoneAssignmentSection(PanelCapabilities capabilities)
     {
         _capabilities = capabilities;
+        _assignments = new bool[capabilities.MaxPartitions, capabilities.MaxZones];
     }
 
     /// <summary>Formats the section address for a given partition (1-indexed).</summary>
@@ -176,8 +179,6 @@ public class ZoneAssignmentSection : IConfigSection
     /// <summary>Imports a single partition's assignment bitmap (1-indexed).</summary>
     public void ImportItem(int item, byte[] data)
     {
-        if (_assignments.GetLength(0) == 0)
-            _assignments = new bool[_capabilities.MaxPartitions, _capabilities.MaxZones];
         DecodeBitmap(data, item - 1, _capabilities.MaxZones);
     }
 
