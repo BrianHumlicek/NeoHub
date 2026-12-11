@@ -21,17 +21,8 @@ namespace DSC.TLink.Serialization
     /// </summary>
     internal static class DateTimeSerializer
     {
-        internal static void Write(List<byte> bytes, DateTimeFormatType format, object? value, bool isNullable)
+        internal static void Write(List<byte> bytes, DateTimeFormatType format, DateTime dt)
         {
-            var dateTime = value as DateTime?;
-            if (!dateTime.HasValue && isNullable)
-            {
-                WriteNullValue(bytes, format);
-                return;
-            }
-
-            var dt = dateTime ?? DateTime.MinValue;
-
             switch (format)
             {
                 case DateTimeFormatType.Date:
@@ -89,18 +80,6 @@ namespace DSC.TLink.Serialization
             bytes.Add((byte)(packed >> 16));
             bytes.Add((byte)(packed >> 8));
             bytes.Add((byte)packed);
-        }
-
-        private static void WriteNullValue(List<byte> bytes, DateTimeFormatType format)
-        {
-            int byteCount = format switch
-            {
-                DateTimeFormatType.Date => 4,
-                DateTimeFormatType.Time => 4,
-                DateTimeFormatType.DateTime => 4,
-                _ => 0
-            };
-            bytes.AddRange(Enumerable.Repeat((byte)0, byteCount));
         }
 
         private static DateTime ReadDate(ReadOnlySpan<byte> bytes, ref int offset)
