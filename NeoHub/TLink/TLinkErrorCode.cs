@@ -50,4 +50,7 @@ public enum TLinkErrorCode
 
     /// <summary>Connection settings are missing or incomplete for the connecting panel.</summary>
     ConfigurationError,
+
+    /// <summary>A firmware push transaction failed — the panel rejected a step or the transfer aborted.</summary>
+    FirmwareError,
 }
