@@ -13,6 +13,8 @@
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject IOptionsMonitor<PanelConnectionsSettings> ConnectionSettings
+@inject IDialogService DialogService
+@inject IPanelAccessCodeService AccessCodes
 @implements IDisposable
 
 <PageTitle>Security Panel Status</PageTitle>
@@ -54,6 +56,13 @@
                             <MudIcon Icon="@Icons.Material.Filled.Schedule" Size="Size.Small" Class="mr-1" Style="vertical-align: middle;" />
                             @panelTime.ToString("F")
                         </MudText>
+                        <MudTooltip Text="Set the panel clock to this computer's time">
+                            <MudIconButton Icon="@Icons.Material.Filled.Update"
+                                           Size="Size.Small"
+                                           Color="Color.Primary"
+                                           Disabled="@commandInProgress"
+                                           OnClick="@(() => SyncPanelClockAsync(sessionId))" />
+                        </MudTooltip>
                     }
                 </MudStack>
 
@@ -418,6 +427,30 @@
 			var result = await CommandService.ArmAsync(sessionId, partition, mode);
 			if (!result.Success)
 				Snackbar.Add($"Arm failed: {result.ErrorMessage}", Severity.Error);
+		}
+		finally
+		{
+			commandInProgress = false;
+			StateHasChanged();
+		}
+	}
+
+	private async Task SyncPanelClockAsync(string sessionId)
+	{
+		var masterCode = await DialogService.ResolveAccessCodeAsync(AccessCodes, sessionId, PanelAccessCodeKind.Master);
+		if (masterCode is null)
+			return; // operator cancelled the prompt
+
+		commandInProgress = true;
+		StateHasChanged();
+
+		try
+		{
+			var result = await CommandService.SyncPanelClockAsync(sessionId, masterCode, DateTime.Now);
+			if (result.Success)
+				Snackbar.Add($"Panel clock set to {(result.PanelTime ?? DateTime.Now):F}", Severity.Success);
+			else
+				Snackbar.Add($"Could not set panel clock: {result.ErrorMessage}", Severity.Error);
 		}
 		finally
 		{

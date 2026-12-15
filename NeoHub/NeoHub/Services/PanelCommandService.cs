@@ -115,6 +115,60 @@ namespace NeoHub.Services
 
             return bypassResult;
         }
+
+        public async Task<PanelClockSyncResult> SyncPanelClockAsync(string sessionId, string masterCode, DateTime localTime)
+        {
+            if (string.IsNullOrWhiteSpace(masterCode))
+                return PanelClockSyncResult.Error("Master code is required to set the panel clock");
+
+            if (localTime.Year < 2000 || localTime.Year > 2063)
+                return PanelClockSyncResult.Error(
+                    $"Time {localTime:yyyy-MM-dd HH:mm:ss} is outside the panel's supported range (2000-2063)");
+
+            // The clock is system-wide; configuration enter still requires a partition.
+            const byte partition = 1;
+
+            _logger.LogInformation("Sync panel clock: writing {Time:yyyy-MM-dd HH:mm:ss}", localTime);
+
+            var enterResult = await SendCommandAsync(sessionId, new ConfigurationEnter
+            {
+                Partition = partition,
+                ProgrammingMode = ProgrammingMode.UserFunctionProgramming,
+                AccessCode = masterCode,
+                ReadWrite = ConfigurationEnter.ReadWriteAccessEnum.ReadWriteMode
+            });
+
+            if (!enterResult.Success)
+            {
+                _logger.LogWarning("Clock sync failed: could not enter user function mode. {Error}", enterResult.ErrorMessage);
+                return enterResult.ErrorCode.HasValue
+                    ? PanelClockSyncResult.Error(enterResult.ErrorCode.Value, enterResult.ErrorMessage ?? "Failed to enter programming mode")
+                    : PanelClockSyncResult.Error(enterResult.ErrorMessage ?? "Failed to enter programming mode, verify the master code is correct");
+            }
+
+            try
+            {
+                var writeResult = await SendCommandAsync(sessionId, new ConfigurationWriteTimeAndDate { DateTime = localTime });
+                if (!writeResult.Success)
+                {
+                    _logger.LogWarning("Clock sync failed: write rejected. {Error}", writeResult.ErrorMessage);
+                    return writeResult.ErrorCode.HasValue
+                        ? PanelClockSyncResult.Error(writeResult.ErrorCode.Value, writeResult.ErrorMessage ?? "Panel rejected the clock write")
+                        : PanelClockSyncResult.Error(writeResult.ErrorMessage ?? "Panel rejected the clock write");
+                }
+
+                // Read the clock back so the caller can show what the panel actually stored.
+                var readBack = await SendRequestAsync<TimeAndDateResponse>(sessionId, new ConfigurationReadTimeAndDate());
+                return PanelClockSyncResult.Ok(readBack?.DateTime);
+            }
+            finally
+            {
+                var exitResult = await SendCommandAsync(sessionId, new ConfigurationExit { Partition = partition });
+                if (!exitResult.Success)
+                    _logger.LogWarning("Failed to exit config mode after clock sync. {Error}", exitResult.ErrorMessage);
+            }
+        }
+
         private async Task<PanelCommandResult> SendCommandAsync(string sessionId, IMessageData message)
         {
             try
@@ -138,6 +192,32 @@ namespace NeoHub.Services
             {
                 _logger.LogError(ex, "Error sending command");
                 return PanelCommandResult.Error(ex.Message);
+            }
+        }
+
+        private async Task<T?> SendRequestAsync<T>(string sessionId, IMessageData message)
+            where T : class, IMessageData
+        {
+            try
+            {
+                SessionResponse response = await _mediator.Send(new SessionCommand
+                {
+                    SessionID = sessionId,
+                    MessageData = message
+                });
+
+                if (!response.Success)
+                {
+                    _logger.LogWarning("Request {Command} failed: {Error}", message.GetType().Name, response.ErrorMessage);
+                    return null;
+                }
+
+                return response.MessageData as T;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error sending request");
+                return null;
             }
         }
     }
