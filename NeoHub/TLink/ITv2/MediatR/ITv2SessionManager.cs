@@ -45,13 +45,19 @@ namespace DSC.TLink.ITv2.MediatR
 
         public void UnregisterSession(string sessionId)
         {
-            if (_sessions.TryRemove(sessionId, out _))
+            if (_sessions.TryRemove(sessionId, out var session))
             {
                 _logger.LogInformation("Session unregistered. Active sessions: {Count}",
                     _sessions.Count);
-                PublishLifecycleNotification(new SessionDisconnectedNotification(sessionId));
+                PublishLifecycleNotification(ToDisconnectNotification(sessionId, session.CloseReason));
             }
         }
+
+        private static SessionDisconnectedNotification ToDisconnectNotification(
+            string sessionId, SessionCloseReason? reason)
+            => reason is null
+                ? new SessionDisconnectedNotification(sessionId)
+                : new SessionDisconnectedNotification(sessionId, reason.Category, reason.Message);
 
         public IITv2Session? GetSession(string sessionId)
         {
@@ -63,8 +69,9 @@ namespace DSC.TLink.ITv2.MediatR
             if (_sessions.TryRemove(sessionId, out var session))
             {
                 _logger.LogInformation("Disconnecting session {SessionId}", sessionId);
+                var reason = session.CloseReason;
                 await session.DisposeAsync();
-                PublishLifecycleNotification(new SessionDisconnectedNotification(sessionId));
+                PublishLifecycleNotification(ToDisconnectNotification(sessionId, reason));
             }
         }
 

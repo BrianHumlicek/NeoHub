@@ -14,6 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+using DSC.TLink.ITv2.MediatR;
 using DSC.TLink.ITv2.Messages;
 
 namespace DSC.TLink.ITv2;
@@ -24,6 +25,12 @@ namespace DSC.TLink.ITv2;
 internal interface IITv2Session : IAsyncDisposable
 {
     string SessionId { get; }
+
+    /// <summary>
+    /// Why the session closed, set once its notification stream has ended. Null while running or
+    /// when it ended normally (the panel closed the connection, or NeoHub is shutting down).
+    /// </summary>
+    SessionCloseReason? CloseReason { get; }
 
     /// <summary>
     /// Send a message and wait for the protocol+command transaction to complete.

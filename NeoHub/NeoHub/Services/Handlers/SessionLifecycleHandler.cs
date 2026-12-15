@@ -31,6 +31,8 @@ namespace NeoHub.Services.Handlers
         public Task Handle(SessionConnectedNotification notification, CancellationToken cancellationToken)
         {
             _logger.LogInformation("Session connected");
+            // A fresh connection clears any earlier failure reason for this panel.
+            _monitor.ClearLastDisconnect(notification.SessionId);
             _settingsProvider.ConfirmDefaults(notification.SessionId);
             _monitor.NotifyChanged();
             return Task.CompletedTask;
@@ -38,7 +40,17 @@ namespace NeoHub.Services.Handlers
 
         public Task Handle(SessionDisconnectedNotification notification, CancellationToken cancellationToken)
         {
-            _logger.LogInformation("Session disconnected");
+            if (notification.Category == SessionCloseCategory.Normal || string.IsNullOrEmpty(notification.Message))
+            {
+                _logger.LogInformation("Session disconnected");
+                _monitor.ClearLastDisconnect(notification.SessionId);
+            }
+            else
+            {
+                _logger.LogWarning("Session closed: {Message}", notification.Message);
+                _monitor.SetLastDisconnect(notification.SessionId, notification.Category, notification.Message);
+            }
+
             _panelState.RemoveSession(notification.SessionId);
             _monitor.NotifyChanged();
             return Task.CompletedTask;

@@ -17,6 +17,7 @@
 using DSC.TLink.Extensions;
 using DSC.TLink.ITv2.Encryption;
 using DSC.TLink.ITv2.Enumerations;
+using DSC.TLink.ITv2.MediatR;
 using DSC.TLink.ITv2.Messages;
 using Microsoft.Extensions.Logging;
 using System.IO.Pipelines;
@@ -92,6 +93,8 @@ internal sealed class ITv2Session : IITv2Session
     }
 
     public string SessionId { get; private set; } = string.Empty;
+
+    public SessionCloseReason? CloseReason { get; private set; }
 
     #region Factory + Handshake
 
@@ -258,6 +261,24 @@ internal sealed class ITv2Session : IITv2Session
                 var packetResult = ParseITv2Packet(tlinkResult.Value.Payload);
                 if (packetResult.IsFailure)
                 {
+                    // A wrong encryption key makes every inbound frame decrypt to garbage. When the
+                    // panel gives up on the dead encrypted session it restarts the handshake by
+                    // sending a fresh, unencrypted OpenSession on the same socket, which we cannot
+                    // decrypt. Detect that (CRC-valid OpenSession in the raw bytes) and close so the
+                    // panel reconnects cleanly, rather than spinning on parse errors forever.
+                    if (_encryption is not null && IsPlaintextOpenSession(tlinkResult.Value.Payload.Span))
+                    {
+                        CloseReason = BuildPanelRestartedReason();
+                        _logger.LogWarning(
+                            "Panel restarted the handshake with an unencrypted OpenSession while this session was encrypted. " +
+                            "Closing the connection so the panel can reconnect. This usually means the {Type} integration access code " +
+                            "does not match {Section}.",
+                            EncryptionTypeText() ?? "configured",
+                            AccessCodeSectionHint());
+                        _shutdownCts.Cancel();
+                        break;
+                    }
+
                     _logger.LogWarning("ITv2 parse error: {Error}", packetResult.Error);
                     continue;
                 }
@@ -433,21 +454,18 @@ internal sealed class ITv2Session : IITv2Session
 
     private async Task<ITv2Packet> ReceivePacketAsync(CancellationToken ct)
     {
-        while (true)
-        {
-            var tlinkResult = await _transport.ReadMessageAsync(ct);
-            if (tlinkResult.IsFailure)
-                throw new InvalidOperationException($"Transport error during handshake: {tlinkResult.Error}");
+        var tlinkResult = await _transport.ReadMessageAsync(ct);
+        if (tlinkResult.IsFailure)
+            throw new InvalidOperationException($"Transport error during handshake: {tlinkResult.Error}");
 
-            var packetResult = ParseITv2Packet(tlinkResult.Value.Payload);
-            if (packetResult.IsSuccess)
-            {
-                _remoteSequence = packetResult.Value.SenderSequence;
-                return packetResult.Value;
-            }
+        // A handshake response must parse with a valid CRC. If it does not, fail the handshake so
+        // the connection closes and the panel can retry, rather than looping on a bad response.
+        var packetResult = ParseITv2Packet(tlinkResult.Value.Payload);
+        if (packetResult.IsFailure)
+            throw new InvalidOperationException($"Handshake response rejected: {packetResult.Error!.Value.Message}");
 
-            _logger.LogWarning("ITv2 parse error: {Error}", packetResult.Error);
-        }
+        _remoteSequence = packetResult.Value.SenderSequence;
+        return packetResult.Value;
     }
 
     #endregion
@@ -503,6 +521,56 @@ internal sealed class ITv2Session : IITv2Session
     #endregion
 
     #region State Management
+
+    /// <summary>
+    /// True when the raw (undecrypted) payload is a CRC-valid OpenSession. Used to recognize a
+    /// panel that has restarted the handshake in plaintext while we still have encryption active.
+    /// The framing CRC check makes false positives (random decrypt garbage) effectively impossible.
+    /// </summary>
+    internal static bool IsPlaintextOpenSession(ReadOnlySpan<byte> payload)
+    {
+        try
+        {
+            var span = payload;
+            ITv2Framing.RemoveFraming(ref span); // throws on a CRC mismatch
+            if (span.Length < 4)
+                return false;
+            span.PopByte(); // sender sequence
+            span.PopByte(); // receiver sequence
+            ushort command = (ushort)((span[0] << 8) | span[1]);
+            return command == (ushort)ITv2Command.Connection_Open_Session;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private string? EncryptionTypeText() => _connectionSettings?.EncryptionType switch
+    {
+        EncryptionType.Type1 => "Type 1",
+        EncryptionType.Type2 => "Type 2",
+        _ => null
+    };
+
+    private string AccessCodeSectionHint() => _connectionSettings?.EncryptionType switch
+    {
+        EncryptionType.Type1 => "[851][423/450/477/504]",
+        EncryptionType.Type2 => "[851][700-703]",
+        _ => "the integration access code section"
+    };
+
+    private SessionCloseReason BuildPanelRestartedReason()
+    {
+        var typeText = EncryptionTypeText();
+        var codeName = typeText is null
+            ? "integration access code"
+            : $"{typeText} integration access code";
+        var message =
+            $"The panel restarted the connection. If this keeps happening, the {codeName} in NeoHub " +
+            "probably does not match the one programmed on the panel.";
+        return new SessionCloseReason(SessionCloseCategory.PanelRestarted, message);
+    }
 
     private byte GetNextLocalSequence() => ++_localSequence;
     private byte GetNextCommandSequence() => ++_commandSequence;
