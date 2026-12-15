@@ -56,7 +56,6 @@ namespace DSC.TLink.Serialization
         public int FixedLength { get; init; }
         public int LengthPrefixBytes { get; init; }
         public DateTimeFormatType DateTimeFormat { get; init; }
-        public bool IsNullable { get; init; }
         public BitFieldGroupPlan? BitFieldGroup { get; init; }
     }
 

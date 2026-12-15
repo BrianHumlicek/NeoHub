@@ -163,6 +163,10 @@ namespace DSC.TLink.Serialization
                         break;
                     }
 
+                    case SerializerKind.DateTime:
+                        DateTimeSerializer.Write(bytes, pp.DateTimeFormat, (DateTime)pp.Property.GetValue(instance)!);
+                        break;
+
                     case SerializerKind.MultipleMessagePacket:
                         MultipleMessagePacketSerializer.Write(bytes, pp.Property.GetValue(instance) as IMessageData[]);
                         break;
@@ -174,6 +178,12 @@ namespace DSC.TLink.Serialization
                             bytes.AddRange(MessageFactory.SerializeMessage(embedded));
                         break;
                     }
+
+                    default:
+                        // Every kind needs a case in both WriteProperties and ReadProperties.
+                        // Without this, a missing case silently drops the property (issue #58).
+                        throw new NotSupportedException(
+                            $"No write support for {pp.Kind} (property '{pp.Property.Name}' on '{pp.Property.DeclaringType?.Name}').");
                 }
             }
         }
@@ -296,6 +306,11 @@ namespace DSC.TLink.Serialization
                         pp.Property.SetValue(instance, embeddedMessage);
                         break;
                     }
+
+                    default:
+                        // Without this, a missing case leaves the property unset and misreads every field after it.
+                        throw new NotSupportedException(
+                            $"No read support for {pp.Kind} (property '{pp.Property.Name}' on '{pp.Property.DeclaringType?.Name}').");
                 }
             }
         }
@@ -558,7 +573,8 @@ namespace DSC.TLink.Serialization
             }
 
             // DateTime
-            if (propType == typeof(DateTime) || propType == typeof(DateTime?))
+            // DateTime? is deliberately not supported: the panel format has no null value.
+            if (propType == typeof(DateTime))
             {
                 var fmt = DateTimeFormatType.DateTime;
                 if (property.IsDefined(typeof(DateFormatAttribute), false))
@@ -571,7 +587,6 @@ namespace DSC.TLink.Serialization
                     Property = property,
                     Kind = SerializerKind.DateTime,
                     DateTimeFormat = fmt,
-                    IsNullable = propType == typeof(DateTime?),
                 };
             }
 
