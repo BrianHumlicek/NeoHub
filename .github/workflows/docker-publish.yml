@@ -3,6 +3,11 @@ name: Build and Publish Docker Image
 on:
   push:
     branches: [ master, main ]
+    # Do not re-trigger when the workflow commits the Home Assistant app version
+    # bump below (that commit only touches these paths).
+    paths-ignore:
+      - 'homeassistant-app/**'
+      - 'repository.yaml'
   workflow_dispatch:
 
 env:
@@ -14,7 +19,7 @@ jobs:
   build-and-push:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: write
 
     steps:
@@ -53,6 +58,7 @@ jobs:
           tags: |
             type=ref,event=branch
             type=sha
+            type=raw,value=${{ github.run_number }}
             type=raw,value=latest,enable={{is_default_branch}}
 
       # 4. Build once and push to both
@@ -67,3 +73,24 @@ jobs:
           build-args: |
             GITHUB_SHA=${{ github.sha }}
             GITHUB_RUN_NUMBER=${{ github.run_number }}
+
+      # 5. Point the Home Assistant app at the image just published and bump its
+      #    version to match the build number. The paths-ignore filter above keeps
+      #    this commit from triggering another build; [skip ci] is a backstop.
+      - name: Update Home Assistant app to this build
+        if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          VERSION="${{ github.run_number }}"
+          IMAGE="ghcr.io/brianhumlicek/neohub:${VERSION}"
+          sed -i -E "s|^version: \".*\"|version: \"${VERSION}\"|" homeassistant-app/config.yaml
+          sed -i -E "s|^  NEOHUB_IMAGE: \".*\"|  NEOHUB_IMAGE: \"${IMAGE}\"|" homeassistant-app/build.yaml
+          if git diff --quiet; then
+            echo "No app changes to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add homeassistant-app/config.yaml homeassistant-app/build.yaml
+          git commit -m "Update Home Assistant app to ${VERSION} [skip ci]"
+          git push
