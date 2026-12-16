@@ -11,6 +11,13 @@ namespace DSC.TLink.ITv2.MediatR
     {
         internal void RegisterSession(string sessionId, IITv2Session session);
         internal void UnregisterSession(string sessionId);
+
+        /// <summary>
+        /// Reports a connection attempt that failed before the session was ever registered (e.g. a
+        /// handshake rejected for a wrong access code), so the reason can be shown in the UI.
+        /// </summary>
+        internal void ReportConnectionFailed(string sessionId, SessionCloseReason reason);
+
         internal IITv2Session? GetSession(string sessionId);
         IEnumerable<string> GetActiveSessions();
         Task DisconnectSessionAsync(string sessionId);
@@ -51,6 +58,13 @@ namespace DSC.TLink.ITv2.MediatR
                     _sessions.Count);
                 PublishLifecycleNotification(ToDisconnectNotification(sessionId, session.CloseReason));
             }
+        }
+
+        public void ReportConnectionFailed(string sessionId, SessionCloseReason reason)
+        {
+            _logger.LogWarning("Connection attempt for {SessionId} failed: {Reason}", sessionId, reason.Message);
+            PublishLifecycleNotification(
+                new SessionDisconnectedNotification(sessionId, reason.Category, reason.Message));
         }
 
         private static SessionDisconnectedNotification ToDisconnectNotification(

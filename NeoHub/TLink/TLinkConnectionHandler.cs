@@ -49,16 +49,26 @@ namespace DSC.TLink
                 var sessionMediator = _serviceProvider.GetRequiredService<SessionMediator>();
                 var sessionManager = _serviceProvider.GetRequiredService<IITv2SessionManager>();
 
-                var result = await ITv2Session.CreateAsync(
+                await using var session = await ITv2Session.CreateAsync(
                     connection.Transport, settingsProvider, loggerFactory, connection.ConnectionClosed);
 
-                if (result.IsFailure)
+                if (!session.HandshakeComplete)
                 {
-                    _log.LogError("Session failed to initialize: {Error}", result.Error);
+                    // The handshake did not complete. A reportable failure (e.g. a wrong access code,
+                    // which makes the panel restart the handshake) carries a reason we surface to the
+                    // UI; a cancellation (shutdown, or the panel closing the socket) does not.
+                    if (session.CloseReason is { } reason && !string.IsNullOrEmpty(session.SessionId))
+                    {
+                        _log.LogError("Session failed to initialize for {SessionId}: {Reason}",
+                            session.SessionId, reason.Message);
+                        sessionManager.ReportConnectionFailed(session.SessionId, reason);
+                    }
+                    else
+                    {
+                        _log.LogInformation("Connection ended before the handshake completed");
+                    }
                     return;
                 }
-
-                await using var session = result.Value;
 
                 using var sessionScope = _log.BeginScope(
                     CreateLogScope(session.SessionId));

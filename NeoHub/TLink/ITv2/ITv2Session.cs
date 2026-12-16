@@ -31,13 +31,12 @@ namespace DSC.TLink.ITv2;
 /// Manages session state, encryption, sequence numbers, and message routing.
 /// 
 /// Lifecycle:
-///   var result = await ITv2Session.CreateAsync(pipe, settings, logger, ct);
-///   if (result.IsSuccess)
-///   {
-///       var session = result.Value;
+///   await using var session = await ITv2Session.CreateAsync(pipe, settings, logger, ct);
+///   if (session.HandshakeComplete)
 ///       await foreach (var notification in session.GetNotificationsAsync(ct))
 ///           // handle notification
-///   }
+///   else
+///       // session.CloseReason says why the handshake failed (null if simply cancelled)
 /// </summary>
 internal sealed class ITv2Session : IITv2Session
 {
@@ -96,13 +95,17 @@ internal sealed class ITv2Session : IITv2Session
 
     public SessionCloseReason? CloseReason { get; private set; }
 
+    /// <summary>True once the handshake has completed and the session is live.</summary>
+    public bool HandshakeComplete { get; private set; }
+
     #region Factory + Handshake
 
     /// <summary>
-    /// Establish a new ITv2 session by performing the handshake sequence.
-    /// Returns a connected session or a failure result.
+    /// Establish a new ITv2 session by performing the handshake sequence. Always returns the
+    /// session; inspect <see cref="HandshakeComplete"/> for success and <see cref="CloseReason"/>
+    /// for why a failed handshake closed. Dispose the returned session.
     /// </summary>
-    public static async Task<Result<ITv2Session>> CreateAsync(
+    public static async Task<ITv2Session> CreateAsync(
         IDuplexPipe pipe,
         IConnectionSettingsProvider settingsProvider,
         ILoggerFactory loggerFactory,
@@ -113,8 +116,12 @@ internal sealed class ITv2Session : IITv2Session
 
         var handshakeResult = await session.PerformHandshakeAsync(ct);
         if (handshakeResult.IsFailure)
-            return Result<ITv2Session>.Fail(handshakeResult.Error!.Value);
+            // The caller inspects HandshakeComplete/CloseReason; a reportable failure has set
+            // CloseReason, a cancellation (shutdown) has not. The session is returned either way
+            // so the caller can read SessionId and the reason, then dispose it.
+            return session;
 
+        session.HandshakeComplete = true;
         session._logger.LogInformation("Session connected successfully");
 
         _ = session.ReceivePumpAsync();
@@ -123,18 +130,35 @@ internal sealed class ITv2Session : IITv2Session
         return session;
     }
 
+    /// <summary>Thrown mid-handshake when the panel has restarted the handshake (see <see cref="IsPlaintextOpenSession"/>).</summary>
+    private sealed class HandshakeRestartException : Exception { }
+
     private async Task<Result> PerformHandshakeAsync(CancellationToken ct)
     {
         try
         {
-            return await DoHandshakeAsync(ct);
+            var result = await DoHandshakeAsync(ct);
+            if (result.IsFailure)
+                // Carry the handshake error into a user-facing reason (e.g. missing access code).
+                CloseReason ??= new SessionCloseReason(
+                    SessionCloseCategory.HandshakeRejected, result.Error!.Value.Message);
+            return result;
+        }
+        catch (HandshakeRestartException)
+        {
+            // The panel gave up and started a new handshake; almost always a wrong access code.
+            CloseReason = BuildPanelRestartedReason();
+            return Result.Fail(TLinkErrorCode.PacketParseError, CloseReason.Message);
         }
         catch (OperationCanceledException)
         {
+            // Shutdown or the panel closed the socket: a normal end, nothing to show the user.
             return Result.Fail(TLinkErrorCode.Cancelled, "Handshake was cancelled");
         }
         catch (Exception ex)
         {
+            CloseReason ??= new SessionCloseReason(
+                SessionCloseCategory.HandshakeRejected, $"Handshake failed: {ex.Message}");
             return Result.Fail(TLinkErrorCode.PacketParseError, $"Handshake failed: {ex.Message}");
         }
     }
@@ -462,7 +486,18 @@ internal sealed class ITv2Session : IITv2Session
         // the connection closes and the panel can retry, rather than looping on a bad response.
         var packetResult = ParseITv2Packet(tlinkResult.Value.Payload);
         if (packetResult.IsFailure)
+        {
+            // Once inbound encryption is active, the panel's plaintext restart OpenSession fails to
+            // decrypt ("not a complete block"). Recognize it in the raw bytes as a restart.
+            if (!string.IsNullOrEmpty(SessionId) && IsPlaintextOpenSession(tlinkResult.Value.Payload.Span))
+                throw new HandshakeRestartException();
             throw new InvalidOperationException($"Handshake response rejected: {packetResult.Error!.Value.Message}");
+        }
+
+        // A fresh OpenSession after the first one (before inbound encryption is active) is the panel
+        // restarting the handshake, not a valid response to the step we are on.
+        if (!string.IsNullOrEmpty(SessionId) && packetResult.Value.Message is OpenSession)
+            throw new HandshakeRestartException();
 
         _remoteSequence = packetResult.Value.SenderSequence;
         return packetResult.Value;
@@ -567,8 +602,8 @@ internal sealed class ITv2Session : IITv2Session
             ? "integration access code"
             : $"{typeText} integration access code";
         var message =
-            $"The panel restarted the connection. If this keeps happening, the {codeName} in NeoHub " +
-            "probably does not match the one programmed on the panel.";
+            $"The panel keeps restarting the connection and is not staying connected. The {codeName} " +
+            "in NeoHub probably does not match the one programmed on the panel.";
         return new SessionCloseReason(SessionCloseCategory.PanelRestarted, message);
     }
 
