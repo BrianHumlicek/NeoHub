@@ -1,7 +1,7 @@
 ---
 name: NeoHub
 # The version is the NeoHub build number; CI sets it on each publish.
-version: "0"
+version: "42"
 slug: neohub
 description: >-
   Manage and integrate DSC PowerSeries Neo alarm panels over the ITv2/TLink
