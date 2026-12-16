@@ -1,0 +1,34 @@
+---
+name: NeoHub
+# The version is the NeoHub build number; CI sets it on each publish.
+version: "0"
+slug: neohub
+description: >-
+  Manage and integrate DSC PowerSeries Neo alarm panels over the ITv2/TLink
+  protocol. Runs the NeoHub web app with Home Assistant ingress, and is used by
+  the DSC Neo integration through its WebSocket API.
+url: "https://github.com/BrianHumlicek/NeoHub"
+arch:
+  - aarch64
+  - amd64
+init: false
+startup: application
+boot: auto
+ingress: true
+ingress_port: 8080
+panel_icon: mdi:shield-home
+panel_title: NeoHub
+ports:
+  3072/tcp: 3072
+  8080/tcp: 8080
+ports_description:
+  3072/tcp: "DSC panel ITv2 connection - point the communicator's integration server here"
+  8080/tcp: "NeoHub web UI and WebSocket API - used by the DSC Neo integration"
+discovery:
+  - neohub
+map:
+  - type: app_config
+    read_only: false
+    path: /config
+options: {}
+schema: {}
