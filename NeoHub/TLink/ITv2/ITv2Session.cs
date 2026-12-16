@@ -598,12 +598,9 @@ internal sealed class ITv2Session : IITv2Session
     private SessionCloseReason BuildPanelRestartedReason()
     {
         var typeText = EncryptionTypeText();
-        var codeName = typeText is null
-            ? "integration access code"
-            : $"{typeText} integration access code";
-        var message =
-            $"The panel keeps restarting the connection and is not staying connected. The {codeName} " +
-            "in NeoHub probably does not match the one programmed on the panel.";
+        var message = typeText is null
+            ? "Connection handshake failure. Verify the integration access code is correct."
+            : $"Connection handshake failure. Verify the {typeText} access code is correct.";
         return new SessionCloseReason(SessionCloseCategory.PanelRestarted, message);
     }
 
