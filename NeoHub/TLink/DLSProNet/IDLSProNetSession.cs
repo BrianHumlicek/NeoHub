@@ -1,0 +1,38 @@
+// DSC TLink - a communications library for DSC Powerseries NEO alarm panels
+// Copyright (C) 2024 Brian Humlicek
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+namespace DSC.TLink.DLSProNet;
+
+/// <summary>
+/// A connected DLSProNet session. DLS is the initiator (it dials out to the
+/// panel); the panel answers with a cleartext device header, from which the
+/// session derives the AES key before any further exchange.
+/// </summary>
+internal interface IDLSProNetSession : IAsyncDisposable
+{
+    /// <summary>The panel's device header, parsed from its first cleartext message.</summary>
+    DeviceHeader DeviceHeader { get; }
+
+    /// <summary>True once a session key was derived from the header and encryption is active.</summary>
+    bool EncryptionActive { get; }
+
+    /// <summary>
+    /// Send one command payload (wrapped in the client console header) and wait
+    /// for the panel's next message, returning its payload. DLSProNet is strictly
+    /// sequential, so calls are serialized.
+    /// </summary>
+    Task<Result<ReadOnlyMemory<byte>>> ExchangeAsync(ReadOnlyMemory<byte> commandPayload, CancellationToken ct = default);
+}
