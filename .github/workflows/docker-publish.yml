@@ -74,7 +74,28 @@ jobs:
             GITHUB_SHA=${{ github.sha }}
             GITHUB_RUN_NUMBER=${{ github.run_number }}
 
-      # 5. Point the Home Assistant app at the image just published and bump its
+      # 5. Publish a GitHub release named with the build number, so the repo's
+      #    Releases sidebar shows the current build where a version normally is.
+      #    Tag pushes do not trigger this workflow (it runs on branches only), so
+      #    this creates no build loop.
+      - name: Create GitHub release for this build
+        if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ github.run_number }}"
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "Release $VERSION already exists; skipping."
+          else
+            gh release create "$VERSION" \
+              --title "Build $VERSION" \
+              --target "${{ github.sha }}" \
+              --notes "NeoHub build $VERSION (${{ github.sha }})" \
+              --latest
+          fi
+
+      # 6. Point the Home Assistant app at the image just published and bump its
       #    version to match the build number. The paths-ignore filter above keeps
       #    this commit from triggering another build; [skip ci] is a backstop.
       - name: Update Home Assistant app to this build
