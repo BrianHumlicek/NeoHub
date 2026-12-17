@@ -6,6 +6,7 @@ using NeoHub.Services.Settings;
 using NeoHub.Services.Diagnostics;
 using NeoHub.Api.WebSocket;
 using NeoHub.Services.PanelConfiguration;
+using NeoHub.Services.DLSProNet.Catalog;
 using MudBlazor.Services;
 
 namespace NeoHub
@@ -75,6 +76,18 @@ namespace NeoHub
             builder.Services.AddSingleton<IPanelAccessCodeService, PanelAccessCodeService>();
             builder.Services.AddSingleton<ISessionMonitor, SessionMonitor>();
             builder.Services.AddSingleton<IConnectionSettingsProvider, ConnectionSettingsProvider>();
+
+            // DLSProNet parameter catalog (service-layer seam). Sources are tried in
+            // registration order: the user's DLS install first (carries real labels, not
+            // yet implemented), then the shipped functional-facts bundle under Catalogs/.
+            var catalogDirectory = builder.Configuration.GetValue<string?>("DLSProNet:CatalogPath")
+                ?? Path.Combine(builder.Environment.ContentRootPath, "Catalogs");
+            var dlsArchivesPath = builder.Configuration.GetValue<string?>("DLSProNet:ArchivesPath");
+            builder.Services.AddSingleton<ICatalogSource>(sp =>
+                new DlsInstallCatalogSource(dlsArchivesPath, sp.GetRequiredService<ILogger<DlsInstallCatalogSource>>()));
+            builder.Services.AddSingleton<ICatalogSource>(sp =>
+                new BundledCatalogSource(catalogDirectory, sp.GetRequiredService<ILogger<BundledCatalogSource>>()));
+            builder.Services.AddSingleton<IParameterCatalogProvider, ParameterCatalogProvider>();
 
             // WebSocket API
             builder.Services.AddSingleton<PanelWebSocketHandler>();
