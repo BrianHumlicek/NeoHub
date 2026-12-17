@@ -16,12 +16,35 @@
 
 namespace DSC.TLink.DLSProNet
 {
+	// Command codes carried in the DLSProNetInstruction envelope. Values are
+	// protocol constants taken from Tyco.TSP.Communications.TLink
+	// (TLInstructionHelper / TLLegacyInstructionBuilder).
 	internal enum DLSProNetCommand : ushort
 	{
-		// Assembly: Tyco.TSP.Communications.TLink, Version=1.0.0.0, Culture=neutral, PublicKeyToken=8f1b6268456057e5
-		// Type: Tyco.TSP.Communications.TLink.TLLegacyInstructionBuilder
-		// Method BuildNOPInstruction
+		// Positive acknowledgement from the panel (TLInstructionHelper.AcknowledgeCommand).
+		ACK = 0x0004,
+
+		// NACK: the panel rejected the request due to a bad checksum or length.
+		BadChecksumOrLength = 0x0005,
+
+		// NACK: the panel does not support the command that was sent.
+		InvalidCommand = 0x000D,
+
+		// Panel data response (TLInstructionHelper.DataResponseCommand = 0x20).
+		DataResponse = 0x0020,
+
+		// Panel "is-default" data response (TLInstructionHelper.IsDefaultDataResponseCommand = 0x23).
+		IsDefaultDataResponse = 0x0023,
+
+		// Encryption handshake request/response (TLInstructionHelper constants 769/770).
+		EncryptionHandshakeRequest = 0x0301,
+		EncryptionHandshakeResponse = 0x0302,
+
+		// NOP heartbeat (TLLegacyInstructionBuilder.BuildNOPInstruction uses 57350).
 		NOP = 0xE006,
-		ACK = 0x0004
+
+		// NACK carrying a one-byte error code in its data (TLInstructionHelper's
+		// error-data response command, 57425).
+		ErrorData = 0xE051,
 	}
 }

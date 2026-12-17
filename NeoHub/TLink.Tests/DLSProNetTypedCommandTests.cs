@@ -1,0 +1,144 @@
+// DSC TLink - a communications library for DSC Powerseries NEO alarm panels
+// Copyright (C) 2024 Brian Humlicek
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using DSC.TLink.DLSProNet;
+using DSC.TLink.Tests.Support;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+
+namespace DSC.TLink.Tests;
+
+/// <summary>
+/// Tests the typed DLSProNet command layer: NACK classification and the session's
+/// SendCommandAsync / NopAsync. End-to-end cases drive the session over an
+/// in-memory pipe, building the panel's encrypted replies from the key derived
+/// from the synthetic device header (fake KeyID 00 03 11 22 33 44). No real panel data.
+/// </summary>
+public class DLSProNetTypedCommandTests
+{
+    private static readonly byte[] HeaderPayload =
+    {
+        0x00, 0x30, 0xE0, 0x05, 0x05, 0x05, 0x05, 0x00, 0x27, 0x03, 0x29, 0x54, 0x01, 0x00, 0x01, 0x0A,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x11, 0x22, 0x33, 0x44, 0x03, 0x00, 0x00, 0x10, 0x03, 0x03,
+        0x01, 0x03, 0x00, 0x00, 0x02, 0x04, 0x01, 0x06, 0x00, 0x03, 0x11, 0x22, 0x33, 0x44, 0x81, 0xAE,
+        0x05, 0xB4,
+    };
+
+    private static readonly byte[] ExpectedKey =
+    {
+        0x20, 0x60, 0x04, 0x84, 0xE6, 0x80, 0x08, 0x39, 0x24, 0x42, 0x5C, 0x00, 0xD8, 0xB6, 0x31, 0xA2,
+    };
+
+    private static readonly byte[] InboundConsoleHeader = { 0x01, 0x00, 0x00 };
+
+    // ---- NACK classification (pure) ----
+
+    [Fact]
+    public void Ack_and_data_responses_are_not_nacks()
+    {
+        Assert.True(DLSProNetNack.Check(new DLSProNetInstruction(DLSProNetCommand.ACK, ReadOnlyMemory<byte>.Empty)).IsSuccess);
+        Assert.True(DLSProNetNack.Check(new DLSProNetInstruction(DLSProNetCommand.DataResponse, new byte[] { 0x01 })).IsSuccess);
+    }
+
+    [Fact]
+    public void Rejection_commands_classify_as_nacks()
+    {
+        Assert.True(DLSProNetNack.Check(new DLSProNetInstruction(DLSProNetCommand.BadChecksumOrLength, ReadOnlyMemory<byte>.Empty)).IsFailure);
+        Assert.True(DLSProNetNack.Check(new DLSProNetInstruction(DLSProNetCommand.InvalidCommand, ReadOnlyMemory<byte>.Empty)).IsFailure);
+    }
+
+    [Fact]
+    public void Error_data_response_maps_code_to_nack()
+    {
+        var result = DLSProNetNack.Check(new DLSProNetInstruction(DLSProNetCommand.ErrorData, new byte[] { 6 }));
+
+        Assert.True(result.IsFailure);
+        Assert.Equal(TLinkErrorCode.Nack, result.Error!.Value.Code);
+    }
+
+    [Fact]
+    public void Error_data_response_without_code_is_a_nack()
+    {
+        Assert.True(DLSProNetNack.Check(new DLSProNetInstruction(DLSProNetCommand.ErrorData, ReadOnlyMemory<byte>.Empty)).IsFailure);
+    }
+
+    // ---- End-to-end over the session ----
+
+    [Fact]
+    public async Task Nop_returns_the_panel_ack()
+    {
+        var ack = new DLSProNetInstruction(DLSProNetCommand.ACK, ReadOnlyMemory<byte>.Empty);
+        var inbound = CleartextHeaderWire().Concat(EncryptedReplyWire(ack)).ToArray();
+        var pipe = TestDuplexPipe.WithInbound(inbound);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var createResult = await DLSProNetSession.CreateAsync(pipe, NullLoggerFactory.Instance, ct: cts.Token);
+        Assert.True(createResult.IsSuccess, createResult.IsFailure ? createResult.Error!.Value.ToString() : null);
+        await using var session = createResult.Value;
+
+        var reply = await session.NopAsync(cts.Token);
+
+        Assert.True(reply.IsSuccess, reply.IsFailure ? reply.Error!.Value.ToString() : null);
+        Assert.Equal((ushort)DLSProNetCommand.ACK, reply.Value.Command);
+    }
+
+    [Fact]
+    public async Task SendCommand_surfaces_error_response_as_failure()
+    {
+        var error = new DLSProNetInstruction(DLSProNetCommand.ErrorData, new byte[] { 6 });
+        var inbound = CleartextHeaderWire().Concat(EncryptedReplyWire(error)).ToArray();
+        var pipe = TestDuplexPipe.WithInbound(inbound);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var createResult = await DLSProNetSession.CreateAsync(pipe, NullLoggerFactory.Instance, ct: cts.Token);
+        Assert.True(createResult.IsSuccess, createResult.IsFailure ? createResult.Error!.Value.ToString() : null);
+        await using var session = createResult.Value;
+
+        var reply = await session.NopAsync(cts.Token);
+
+        Assert.True(reply.IsFailure);
+        Assert.Equal(TLinkErrorCode.Nack, reply.Error!.Value.Code);
+    }
+
+    // ---- helpers ----
+
+    private static byte[] CleartextHeaderWire()
+    {
+        var frame = TLinkFrameCodec.Encode(InboundConsoleHeader, HeaderPayload);
+        return LengthPrefixed(frame);
+    }
+
+    private static byte[] EncryptedReplyWire(DLSProNetInstruction reply)
+    {
+        using var framing = new DlsAesFraming();
+        framing.ActivateEncryption(ExpectedKey);
+        var frame = TLinkFrameCodec.Encode(InboundConsoleHeader, reply.Encode());
+        return framing.WriteFrame(frame).Value;
+    }
+
+    private static byte[] LengthPrefixed(byte[] frame)
+    {
+        var wire = new byte[2 + frame.Length];
+        wire[0] = (byte)(frame.Length >> 8);
+        wire[1] = (byte)(frame.Length & 0xFF);
+        frame.CopyTo(wire, 2);
+        return wire;
+    }
+}

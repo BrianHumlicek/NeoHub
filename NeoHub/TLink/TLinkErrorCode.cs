@@ -45,6 +45,12 @@ public enum TLinkErrorCode
     /// </summary>
     PacketParseError,
 
+    /// <summary>
+    /// The panel rejected a command at the protocol level (a NACK) — e.g. bad
+    /// checksum/length, an unsupported command, or a DLSProNet error-code response.
+    /// </summary>
+    Nack,
+
     /// <summary>No active session was found with the requested session ID.</summary>
     SessionNotFound,
 

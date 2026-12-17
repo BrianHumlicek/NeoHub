@@ -35,4 +35,14 @@ internal interface IDLSProNetSession : IAsyncDisposable
     /// sequential, so calls are serialized.
     /// </summary>
     Task<Result<ReadOnlyMemory<byte>>> ExchangeAsync(ReadOnlyMemory<byte> commandPayload, CancellationToken ct = default);
+
+    /// <summary>
+    /// Send a typed instruction, decode the panel's reply, and surface a NACK
+    /// (bad checksum/length, unsupported command, or an error-code response) as a
+    /// failed <see cref="Result"/>. On success the decoded response instruction is returned.
+    /// </summary>
+    Task<Result<DLSProNetInstruction>> SendCommandAsync(DLSProNetInstruction request, CancellationToken ct = default);
+
+    /// <summary>Send a NOP heartbeat and return the panel's reply.</summary>
+    Task<Result<DLSProNetInstruction>> NopAsync(CancellationToken ct = default);
 }

@@ -141,6 +141,27 @@ internal sealed class DLSProNetSession : IDLSProNetSession
         }
     }
 
+    public async Task<Result<DLSProNetInstruction>> SendCommandAsync(
+        DLSProNetInstruction request, CancellationToken ct = default)
+    {
+        var exchange = await ExchangeAsync(request.Encode(), ct);
+        if (exchange.IsFailure)
+            return Result<DLSProNetInstruction>.Fail(exchange.Error!.Value);
+
+        var decoded = DLSProNetInstruction.Decode(exchange.Value.Span);
+        if (decoded.IsFailure)
+            return decoded;
+
+        var nack = DLSProNetNack.Check(decoded.Value);
+        if (nack.IsFailure)
+            return Result<DLSProNetInstruction>.Fail(nack.Error!.Value);
+
+        return decoded;
+    }
+
+    public Task<Result<DLSProNetInstruction>> NopAsync(CancellationToken ct = default)
+        => SendCommandAsync(new DLSProNetInstruction(DLSProNetCommand.NOP, ReadOnlyMemory<byte>.Empty), ct);
+
     public async ValueTask DisposeAsync()
     {
         _exchangeLock.Dispose();
