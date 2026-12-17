@@ -15,6 +15,12 @@
     <PackageReference Include="MudBlazor" Version="8.15.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Shipped DLSProNet parameter catalogs (functional facts only). The Web SDK
+         already includes JSON as Content; this only makes them copy to output. -->
+    <Content Update="Catalogs\**\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <Target Name="StampBuildInfo" BeforeTargets="CoreCompile">
     <Exec Command="git rev-parse HEAD"
           ConsoleToMSBuild="true"
