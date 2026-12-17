@@ -14,6 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+using System.Buffers;
 using System.IO.Pipelines;
 
 namespace DSC.TLink.Tests.Support;
@@ -22,17 +23,21 @@ namespace DSC.TLink.Tests.Support;
 /// An in-memory <see cref="IDuplexPipe"/> for driving a transport in tests without a socket.
 /// The readable side is pre-loaded with a fixed byte sequence and marked complete, so a
 /// transport reads exactly those bytes and then sees end-of-stream. The writable side is a
-/// throwaway sink for anything the transport sends back.
+/// real pipe whose bytes can be read back via <see cref="ReadOutboundAsync"/> to assert what
+/// the transport sent.
 /// </summary>
 internal sealed class TestDuplexPipe : IDuplexPipe
 {
+    private readonly Pipe _outboundPipe;
+
     public PipeReader Input { get; }
     public PipeWriter Output { get; }
 
-    private TestDuplexPipe(PipeReader input, PipeWriter output)
+    private TestDuplexPipe(PipeReader input, Pipe outboundPipe)
     {
         Input = input;
-        Output = output;
+        _outboundPipe = outboundPipe;
+        Output = outboundPipe.Writer;
     }
 
     /// <summary>
@@ -46,6 +51,18 @@ internal sealed class TestDuplexPipe : IDuplexPipe
         inboundPipe.Writer.WriteAsync(inbound).AsTask().GetAwaiter().GetResult();
         inboundPipe.Writer.Complete();
 
-        return new TestDuplexPipe(inboundPipe.Reader, new Pipe().Writer);
+        return new TestDuplexPipe(inboundPipe.Reader, new Pipe());
+    }
+
+    /// <summary>
+    /// Return the bytes the transport has written to the writable side so far. Intended to be
+    /// called after an exchange has completed its send, so the bytes are already flushed.
+    /// </summary>
+    public async Task<byte[]> ReadOutboundAsync()
+    {
+        var result = await _outboundPipe.Reader.ReadAsync();
+        var bytes = result.Buffer.ToArray();
+        _outboundPipe.Reader.AdvanceTo(result.Buffer.End);
+        return bytes;
     }
 }
