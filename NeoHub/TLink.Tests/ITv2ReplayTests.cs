@@ -1,0 +1,128 @@
+// DSC TLink - a communications library for DSC Powerseries NEO alarm panels
+// Copyright (C) 2024 Brian Humlicek
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using DSC.TLink.ITv2.Encryption;
+using DSC.TLink.Tests.Support;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+
+namespace DSC.TLink.Tests;
+
+/// <summary>
+/// Known-answer regression gate for the ITv2 (Type2) transport + key negotiation.
+///
+/// The vectors are SYNTHETIC: a fake Integration Identification Number, a synthetic initializer,
+/// and made-up plaintext, produced with an independent AES reference. The Type2 key formula is
+/// inboundKey = AES-ECB(accessCode, initializer); feeding a known initializer reconstructs that
+/// keystream, so re-encrypting each plaintext must reproduce the ciphertext (AES-ECB decrypt is
+/// the inverse). No real panel, capture, or configuration data is embedded.
+/// </summary>
+public class ITv2ReplayTests
+{
+    private const string AccessCode = "12345678123456781234567812345678";
+
+    private static readonly byte[] Initializer =
+    {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
+    };
+
+    // A wire frame: ASCII IIN header, 0x7E..0x7F delimiters, with 0x7D byte-stuffing.
+    private static readonly byte[] WireFrame =
+    {
+        0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x7E, 0x76, 0x1B, 0x29,
+        0x00, 0xAC, 0x07, 0xBA, 0x7D, 0x01, 0x89, 0x18, 0xBC, 0xEC, 0x98, 0xEB, 0x02, 0x8B, 0x7F,
+    };
+    private static readonly byte[] ExpectedWireHeader =
+    {
+        0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30,
+    };
+    private static readonly byte[] ExpectedWirePayload =
+    {
+        0x76, 0x1B, 0x29, 0x00, 0xAC, 0x07, 0xBA, 0x7E, 0x89, 0x18, 0xBC, 0xEC, 0x98, 0xEB, 0x02, 0x8B,
+    };
+
+    private static readonly (byte[] Plaintext, byte[] Ciphertext)[] Frames =
+    {
+        // frame 1: 16 bytes
+        (
+            new byte[]
+            {
+                0xA0, 0x22, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E,
+            },
+            new byte[]
+            {
+                0x76, 0x1B, 0x29, 0x00, 0xAC, 0x07, 0xBA, 0x7E, 0x89, 0x18, 0xBC, 0xEC, 0x98, 0xEB, 0x02, 0x8B,
+            }
+        ),
+        // frame 2: 32 bytes
+        (
+            new byte[]
+            {
+                0xB0, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E,
+                0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E,
+            },
+            new byte[]
+            {
+                0x64, 0x7E, 0xD3, 0x00, 0x48, 0xB8, 0x71, 0x5C, 0x19, 0xE4, 0xAD, 0xB5, 0x0E, 0xCE, 0x72, 0x8F,
+                0xB4, 0xE4, 0xE0, 0xAE, 0xEB, 0x16, 0x38, 0x8D, 0x12, 0x40, 0x9B, 0xAF, 0x0B, 0x52, 0xD1, 0xBB,
+            }
+        ),
+        // frame 3: 48 bytes
+        (
+            new byte[]
+            {
+                0xC0, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E,
+                0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E,
+                0x4F, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E,
+            },
+            new byte[]
+            {
+                0xF9, 0x47, 0x6F, 0x9F, 0x13, 0x68, 0x86, 0xFF, 0xAB, 0x2A, 0xF0, 0x52, 0xED, 0x15, 0xBA, 0x02,
+                0xB4, 0xE4, 0xE0, 0xAE, 0xEB, 0x16, 0x38, 0x8D, 0x12, 0x40, 0x9B, 0xAF, 0x0B, 0x52, 0xD1, 0xBB,
+                0x61, 0xF6, 0x14, 0xF5, 0x97, 0xF1, 0x9C, 0xAC, 0xF0, 0xF1, 0x92, 0x02, 0x45, 0x0E, 0x62, 0x6A,
+            }
+        ),
+    };
+
+    [Fact]
+    public async Task Wire_frame_unstuffs_to_payload()
+    {
+        var pipe = TestDuplexPipe.WithInbound(WireFrame);
+        var transport = new TLinkTransport(pipe, NullLogger<TLinkTransport>.Instance);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var result = await transport.ReadMessageAsync(cts.Token);
+
+        Assert.True(result.IsSuccess, result.IsFailure ? result.Error!.Value.ToString() : null);
+        Assert.Equal(ExpectedWireHeader, result.Value.Header.ToArray());
+        Assert.Equal(ExpectedWirePayload, result.Value.Payload.ToArray());
+    }
+
+    [Fact]
+    public void Type2_keystream_reproduces_ciphertext()
+    {
+        var handler = new Type2EncryptionHandler(AccessCode);
+        handler.ConfigureOutboundEncryption(Initializer);
+
+        foreach (var (plaintext, ciphertext) in Frames)
+        {
+            Assert.Equal(ciphertext, handler.HandleOutboundData(plaintext));
+        }
+    }
+}
