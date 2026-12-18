@@ -61,8 +61,17 @@ internal sealed class DLSProNetSession : IDLSProNetSession
     private readonly IPAddress? _panelAddress;
     private readonly SemaphoreSlim _exchangeLock = new(1, 1);
 
+    // The short-legacy RequestToTransmitHeader carries a two-byte zero argument (confirmed against
+    // the DLS capture: the working legacy header request body is 05-21-00-00 + CRC).
+    private static readonly byte[] ShortLegacyHeaderRequestData = new byte[] { 0x00, 0x00 };
+
     // Per-command counter the panel echoes; starts at 0 and advances under _exchangeLock.
     private ushort _sequenceNumber;
+
+    // Latched during bring-online: true once the panel has answered the short-legacy framing (and
+    // rejected the networked framing). All later commands then use short-legacy framing too, because
+    // a communicator that speaks that dialect NACKs the networked envelope with a 0x51 CRC error.
+    private bool _useShortLegacyFraming;
 
     private DLSProNetSession(
         DLSTLinkTransport transport,
@@ -201,20 +210,36 @@ internal sealed class DLSProNetSession : IDLSProNetSession
             if (connect.IsFailure)
                 return Result<DeviceHeader>.Fail(connect.Error!.Value);
 
-            // Step 3: relay RequestToTransmitHeader (0x21) and read back the panel's device
-            // header. The communicator may first answer with a short "not ready" relay reply
-            // before the panel produces its header, so retry up to MaxOnlineAttempts.
-            Result<(ushort Command, byte Flag, byte[] Body)>? lastRelay = null;
+            // Step 3: relay RequestToTransmitHeader (0x21) and read back the panel's device header.
+            // DLS first tries the networked framing (its GS path). A communicator that speaks the
+            // Short-Legacy dialect rejects that with a 0x51 CRC NACK (body 04-51-01-..), so on the
+            // first reply that is not a header we switch to short-legacy framing (command 0x21 with a
+            // 00-00 argument) and stay there — exactly as the DLS client falls back from the GS request
+            // to the legacy request before the panel returns its header. The reply to a correct request
+            // is the bridged panel's device header. Retry up to MaxOnlineAttempts (DLS maxretry=6).
+            bool legacy = false;
+            byte[]? lastBody = null;
             for (int attempt = 1; attempt <= MaxOnlineAttempts; attempt++)
             {
-                ushort sequence = _sequenceNumber++;
-                var instruction = new DLSProNetInstruction(
-                    DLSProNetCommand.RequestToTransmitHeader, ReadOnlyMemory<byte>.Empty)
-                    .Encode(sequence, NetworkPanelNumber);
+                byte[] instruction;
+                if (legacy)
+                {
+                    instruction = new DLSProNetInstruction(
+                        DLSProNetCommand.RequestToTransmitHeader, ShortLegacyHeaderRequestData)
+                        .EncodeShortLegacy();
+                }
+                else
+                {
+                    ushort sequence = _sequenceNumber++;
+                    instruction = new DLSProNetInstruction(
+                        DLSProNetCommand.RequestToTransmitHeader, ReadOnlyMemory<byte>.Empty)
+                        .Encode(sequence, NetworkPanelNumber);
+                }
+
                 var relayFrame = DlsConsoleFrame.BuildRelay(instruction);
                 _logger.LogDebug(
-                    "DLSProNet RequestToTransmitHeader relay attempt {Attempt} seq={Sequence} payload [{Frame}]",
-                    attempt, sequence, BitConverter.ToString(relayFrame));
+                    "DLSProNet RequestToTransmitHeader relay attempt {Attempt} ({Framing}) payload [{Frame}]",
+                    attempt, legacy ? "short-legacy" : "networked", BitConverter.ToString(relayFrame));
 
                 var exchange = await exchangeLockedAsync(relayFrame, ct);
                 if (exchange.IsFailure)
@@ -223,34 +248,39 @@ internal sealed class DLSProNetSession : IDLSProNetSession
                 var relay = DlsConsoleFrame.Parse(exchange.Value.Span);
                 if (relay.IsFailure)
                     return Result<DeviceHeader>.Fail(relay.Error!.Value);
-                lastRelay = relay;
 
                 if (relay.Value.Command != DlsConsoleFrame.RelayResponseCommand)
                     return Result<DeviceHeader>.Fail(
                         TLinkErrorCode.PacketParseError,
                         $"Online relay reply had command 0x{relay.Value.Command:X4}, expected 0x{DlsConsoleFrame.RelayResponseCommand:X4}");
 
+                lastBody = relay.Value.Body;
                 _logger.LogDebug(
-                    "DLSProNet RequestToTransmitHeader relay reply body [{Body}]",
-                    BitConverter.ToString(relay.Value.Body));
+                    "DLSProNet RequestToTransmitHeader relay reply body [{Body}]", BitConverter.ToString(lastBody));
 
                 try
                 {
-                    var header = DLSProNetHeader.ParseInitialHeader(relay.Value.Body.ToList());
+                    var header = DLSProNetHeader.ParseInitialHeader(lastBody.ToList());
                     OnlineHeader = header;
                     IsOnline = true;
+                    _useShortLegacyFraming = legacy;
+                    _logger.LogInformation(
+                        "DLSProNet device online ({Framing} framing)", legacy ? "short-legacy" : "networked");
                     return Result<DeviceHeader>.Ok(header);
                 }
                 catch (Exception)
                 {
-                    // Short / not-yet-ready reply (e.g. the communicator's 04-51-... ack); retry.
+                    // Not a header: the communicator's 04-51-.. NACK (short-legacy CRC error) or a
+                    // not-yet-ready reply. Switch to short-legacy framing after the first rejection
+                    // and keep trying in that dialect.
+                    legacy = true;
                 }
             }
 
-            var lastBody = lastRelay is { IsSuccess: true } ? BitConverter.ToString(lastRelay.Value.Value.Body) : "<none>";
+            var lastBodyText = lastBody is null ? "<none>" : BitConverter.ToString(lastBody);
             return Result<DeviceHeader>.Fail(
                 TLinkErrorCode.PacketParseError,
-                $"RequestToTransmitHeader relay never returned a device header after {MaxOnlineAttempts} attempts; last reply body [{lastBody}]");
+                $"RequestToTransmitHeader relay never returned a device header after {MaxOnlineAttempts} attempts; last reply body [{lastBodyText}]");
         }
         finally
         {
@@ -310,16 +340,22 @@ internal sealed class DLSProNetSession : IDLSProNetSession
         await _exchangeLock.WaitAsync(ct);
         try
         {
-            // The panel echoes this sequence number; we match it on the reply below.
+            // The panel echoes this sequence number (networked framing only); we match it on the
+            // reply below. Short-legacy framing carries no sequence, but the counter still advances
+            // so a session that mixes framings keeps a monotonic count.
             ushort sequence = _sequenceNumber++;
 
-            var instructionFrame = request.Encode(sequence, NetworkPanelNumber);
-            // Every DLSProNet instruction travels inside a console relay frame (command 0x0007);
-            // the panel answers with a relay reply (0x0003) carrying the response instruction.
+            // Match the framing the panel accepted at bring-online: short-legacy communicators NACK
+            // the networked envelope. Every DLSProNet instruction then travels inside a console relay
+            // frame (command 0x0007); the panel answers with a relay reply (0x0003).
+            var instructionFrame = _useShortLegacyFraming
+                ? request.EncodeShortLegacy()
+                : request.Encode(sequence, NetworkPanelNumber);
             var relayFrame = DlsConsoleFrame.BuildRelay(instructionFrame);
             _logger.LogDebug(
-                "DLSProNet command seq={Sequence} cmd=0x{Command:X4} relay payload [{Frame}]",
-                sequence, request.Command, BitConverter.ToString(relayFrame));
+                "DLSProNet command seq={Sequence} cmd=0x{Command:X4} ({Framing}) relay payload [{Frame}]",
+                sequence, request.Command, _useShortLegacyFraming ? "short-legacy" : "networked",
+                BitConverter.ToString(relayFrame));
 
             var exchange = await exchangeLockedAsync(relayFrame, ct);
             if (exchange.IsFailure)
@@ -337,15 +373,28 @@ internal sealed class DLSProNetSession : IDLSProNetSession
                     TLinkErrorCode.PacketParseError,
                     $"Relay reply had command 0x{relay.Value.Command:X4}, expected 0x{DlsConsoleFrame.RelayResponseCommand:X4}");
 
-            var decoded = DLSProNetInstruction.Decode(relay.Value.Body);
-            if (decoded.IsFailure)
-                return Result<DLSProNetInstruction>.Fail(decoded.Error!.Value);
+            DLSProNetInstruction instruction;
+            if (_useShortLegacyFraming)
+            {
+                // Short-legacy responses carry no sequence number to match; the panel answers in order.
+                var decoded = DLSProNetInstruction.DecodeShortLegacy(relay.Value.Body);
+                if (decoded.IsFailure)
+                    return Result<DLSProNetInstruction>.Fail(decoded.Error!.Value);
+                instruction = decoded.Value;
+            }
+            else
+            {
+                var decoded = DLSProNetInstruction.Decode(relay.Value.Body);
+                if (decoded.IsFailure)
+                    return Result<DLSProNetInstruction>.Fail(decoded.Error!.Value);
 
-            var (responseSequence, _, instruction) = decoded.Value;
-            if (responseSequence != sequence)
-                return Result<DLSProNetInstruction>.Fail(
-                    TLinkErrorCode.PacketParseError,
-                    $"Response sequence 0x{responseSequence:X4} does not match request 0x{sequence:X4}");
+                var (responseSequence, _, inst) = decoded.Value;
+                if (responseSequence != sequence)
+                    return Result<DLSProNetInstruction>.Fail(
+                        TLinkErrorCode.PacketParseError,
+                        $"Response sequence 0x{responseSequence:X4} does not match request 0x{sequence:X4}");
+                instruction = inst;
+            }
 
             var nack = DLSProNetNack.Check(instruction);
             if (nack.IsFailure)

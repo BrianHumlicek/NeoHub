@@ -97,4 +97,67 @@ public class DLSProNetInstructionTests
         Assert.True(decoded.IsFailure);
         Assert.Equal(TLinkErrorCode.PacketParseError, decoded.Error!.Value.Code);
     }
+
+    [Fact]
+    public void EncodeShortLegacy_matches_the_captured_header_request()
+    {
+        // RequestToTransmitHeader (0x21) with the 00-00 argument, short-legacy framed, is the exact
+        // frame the real panel answered: 05-21-00-00-1F-9B (length 5, command 0x21, CRC 0x1F9B).
+        var encoded = new DLSProNetInstruction(DLSProNetCommand.RequestToTransmitHeader, new byte[] { 0x00, 0x00 })
+            .EncodeShortLegacy();
+
+        Assert.Equal(new byte[] { 0x05, 0x21, 0x00, 0x00, 0x1F, 0x9B }, encoded);
+    }
+
+    [Fact]
+    public void DecodeShortLegacy_round_trips_command_and_data()
+    {
+        var encoded = new DLSProNetInstruction(0x0029, new byte[] { 0xAA, 0xBB }).EncodeShortLegacy();
+
+        var decoded = DLSProNetInstruction.DecodeShortLegacy(encoded);
+
+        Assert.True(decoded.IsSuccess, decoded.IsFailure ? decoded.Error!.Value.ToString() : null);
+        Assert.Equal(0x0029, decoded.Value.Command);
+        Assert.Equal(new byte[] { 0xAA, 0xBB }, decoded.Value.Data.ToArray());
+    }
+
+    [Fact]
+    public void DecodeShortLegacy_parses_the_panel_nack()
+    {
+        // The real panel's rejection of the networked header request: 04-51-01-11-16 — a short-legacy
+        // NACK (command 0x51, error code 0x01), which DLSProNetNack must flag as a failure.
+        var decoded = DLSProNetInstruction.DecodeShortLegacy(new byte[] { 0x04, 0x51, 0x01, 0x11, 0x16 });
+
+        Assert.True(decoded.IsSuccess, decoded.IsFailure ? decoded.Error!.Value.ToString() : null);
+        Assert.Equal((ushort)DLSProNetCommand.ErrorDataShortLegacy, decoded.Value.Command);
+        Assert.Equal(new byte[] { 0x01 }, decoded.Value.Data.ToArray());
+
+        var nack = DLSProNetNack.Check(decoded.Value);
+        Assert.True(nack.IsFailure);
+        Assert.Equal(TLinkErrorCode.Nack, nack.Error!.Value.Code);
+    }
+
+    [Fact]
+    public void DecodeShortLegacy_rejects_bad_crc()
+    {
+        var encoded = new DLSProNetInstruction(0x0021, new byte[] { 0x00, 0x00 }).EncodeShortLegacy();
+        encoded[^1] ^= 0xFF;
+
+        var decoded = DLSProNetInstruction.DecodeShortLegacy(encoded);
+
+        Assert.True(decoded.IsFailure);
+        Assert.Equal(TLinkErrorCode.PacketParseError, decoded.Error!.Value.Code);
+    }
+
+    [Fact]
+    public void DecodeShortLegacy_rejects_length_mismatch()
+    {
+        var encoded = new DLSProNetInstruction(0x0021, new byte[] { 0x00, 0x00 }).EncodeShortLegacy();
+        encoded[0] ^= 0x01; // corrupt the declared length
+
+        var decoded = DLSProNetInstruction.DecodeShortLegacy(encoded);
+
+        Assert.True(decoded.IsFailure);
+        Assert.Equal(TLinkErrorCode.PacketParseError, decoded.Error!.Value.Code);
+    }
 }

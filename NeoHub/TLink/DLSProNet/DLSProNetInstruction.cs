@@ -115,5 +115,66 @@ internal readonly record struct DLSProNetInstruction(ushort Command, ReadOnlyMem
     private static Result<(ushort Sequence, byte PanelNumber, DLSProNetInstruction Instruction)> Fail(string message) =>
         Result<(ushort, byte, DLSProNetInstruction)>.Fail(TLinkErrorCode.PacketParseError, message);
 
+    // Non-data bytes in a short-legacy frame: a 1-byte length + a 1-byte command + the trailing CRC.
+    private const int ShortLegacyOverheadSize = 1 + 1 + CrcSize;
+
+    /// <summary>
+    /// Serialize this instruction in the <em>short-legacy</em> DLSProNet framing used by communicators
+    /// that speak the Short-Legacy dialect (and reject the networked framing with a CRC NACK):
+    /// <code>
+    ///   [length:1][command:1][data...][crc:2]
+    /// </code>
+    /// <paramref name="length"/> is <c>total - 1</c> (one byte); <paramref name="command"/> is the low byte
+    /// of <see cref="Command"/>; the CRC is the same <see cref="DLSProNetCrc"/> 0xD003 value, big-endian,
+    /// over every byte before it. There is no sequence or panel byte. This mirrors the DLS client's
+    /// Tyco.TSP.Communications.LegacyInstructions.ShortLegacyInstructionHelper (AddCommandHeader, where
+    /// <c>buffer[0] = length</c>, <c>buffer[1] = command low byte</c>, data at offset 2, then AddCRC).
+    /// </summary>
+    public byte[] EncodeShortLegacy()
+    {
+        var data = Data.Span;
+        int total = ShortLegacyOverheadSize + data.Length;
+        var buffer = new byte[total];
+
+        buffer[0] = (byte)(total - 1);
+        buffer[1] = Command.LowByte();
+        data.CopyTo(buffer.AsSpan(2));
+
+        ushort crc = DLSProNetCrc.Calculate(buffer.AsSpan(0, total - CrcSize));
+        buffer[total - CrcSize] = crc.HighByte();
+        buffer[total - 1] = crc.LowByte();
+        return buffer;
+    }
+
+    /// <summary>
+    /// Parse and validate a short-legacy response envelope (see <see cref="EncodeShortLegacy"/>):
+    /// verifies the 1-byte length and the trailing CRC, then returns the 1-byte command and its data.
+    /// Short-legacy responses carry no sequence number, so the session cannot match reply to request
+    /// by sequence (the panel answers in order). The NACK command in this dialect is 0x51 (the low byte
+    /// of the networked <see cref="DLSProNetCommand.ErrorData"/>); see <see cref="DLSProNetNack"/>.
+    /// </summary>
+    public static Result<DLSProNetInstruction> DecodeShortLegacy(ReadOnlySpan<byte> buffer)
+    {
+        if (buffer.Length < ShortLegacyOverheadSize)
+            return Result<DLSProNetInstruction>.Fail(
+                TLinkErrorCode.PacketParseError, $"Short-legacy instruction too short: {buffer.Length} bytes");
+
+        int declaredLength = buffer[0];
+        if (declaredLength != buffer.Length - 1)
+            return Result<DLSProNetInstruction>.Fail(
+                TLinkErrorCode.PacketParseError,
+                $"Short-legacy length mismatch: header declares {declaredLength}, actual {buffer.Length - 1}");
+
+        ushort expected = DLSProNetCrc.Calculate(buffer[..^CrcSize]);
+        ushort actual = MakeWord(buffer[^CrcSize], buffer[^1]);
+        if (expected != actual)
+            return Result<DLSProNetInstruction>.Fail(
+                TLinkErrorCode.PacketParseError, $"Short-legacy CRC mismatch: expected 0x{expected:X4}, got 0x{actual:X4}");
+
+        ushort command = buffer[1];
+        var data = buffer[2..^CrcSize].ToArray();
+        return Result<DLSProNetInstruction>.Ok(new DLSProNetInstruction(command, data));
+    }
+
     private static ushort MakeWord(byte hi, byte lo) => (ushort)(hi << 8 | lo);
 }

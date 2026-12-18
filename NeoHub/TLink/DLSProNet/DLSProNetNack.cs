@@ -43,6 +43,7 @@ internal static class DLSProNetNack
                 return Fail("the panel does not support the command");
 
             case DLSProNetCommand.ErrorData:
+            case DLSProNetCommand.ErrorDataShortLegacy:
                 var data = response.Data.Span;
                 if (data.Length == 0)
                     return Fail("the error response carried no error code");

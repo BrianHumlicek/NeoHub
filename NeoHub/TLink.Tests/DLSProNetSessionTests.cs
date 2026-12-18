@@ -159,6 +159,47 @@ public class DLSProNetSessionTests
         Assert.Equal(0x0000, instruction.Value.Sequence);
     }
 
+    [Fact]
+    public async Task BringOnline_falls_back_to_short_legacy_framing_when_networked_is_nacked()
+    {
+        // A Short-Legacy communicator NACKs the networked RequestToTransmitHeader with a relayed
+        // 04-51-01-11-16 (command 0x51, error 0x01 "CRC incorrect"), exactly as the real panel did.
+        // The session must then retry in short-legacy framing (05-21-00-00-1F-9B) and parse the header.
+        var nackBody = new byte[] { 0x04, 0x51, 0x01, 0x11, 0x16 };
+        var inbound = CleartextHeaderWire()
+            .Concat(EncryptedConsoleReplyWire(DlsConsoleFrame.AccessCodeResponseCommand, new byte[] { 0x00 }))
+            .Concat(EncryptedConsoleReplyWire(DlsConsoleFrame.ConnectThroughGsResponseCommand, new byte[] { 0x00 }))
+            .Concat(EncryptedConsoleReplyWire(DlsConsoleFrame.RelayResponseCommand, nackBody))
+            .Concat(EncryptedConsoleReplyWire(DlsConsoleFrame.RelayResponseCommand, HeaderPayload))
+            .ToArray();
+        var pipe = TestDuplexPipe.WithInbound(inbound);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var createResult = await DLSProNetSession.CreateAsync(
+            pipe, NullLoggerFactory.Instance, ConsolePassword, PanelAddress, cts.Token);
+        Assert.True(createResult.IsSuccess, createResult.IsFailure ? createResult.Error!.Value.ToString() : null);
+        await using var session = createResult.Value;
+
+        var online = await session.BringOnlineAsync(cts.Token);
+
+        Assert.True(online.IsSuccess, online.IsFailure ? online.Error!.Value.ToString() : null);
+        Assert.True(session.IsOnline);
+        Assert.Equal(0x0329, session.OnlineHeader!.DeviceType);
+
+        // Four outbound console frames: access, connect, networked 0x21 (NACKed), then legacy 0x21.
+        var sent = await DecodeOutboundConsoleFramesAsync(pipe, expectedFrames: 4);
+
+        // The third frame is the networked RequestToTransmitHeader that the panel rejected.
+        Assert.Equal(DlsConsoleFrame.RelayCommand, sent[2].Command);
+        var networked = DLSProNetInstruction.Decode(sent[2].Body);
+        Assert.True(networked.IsSuccess, networked.IsFailure ? networked.Error!.Value.ToString() : null);
+        Assert.Equal((ushort)DLSProNetCommand.RequestToTransmitHeader, networked.Value.Instruction.Command);
+
+        // The fourth frame is the short-legacy header request, byte-for-byte 05-21-00-00-1F-9B.
+        Assert.Equal(DlsConsoleFrame.RelayCommand, sent[3].Command);
+        Assert.Equal(new byte[] { 0x05, 0x21, 0x00, 0x00, 0x1F, 0x9B }, sent[3].Body);
+    }
+
     // An encrypted frame carrying a console reply with the given command and body.
     private static byte[] EncryptedConsoleReplyWire(ushort command, byte[] body)
     {
