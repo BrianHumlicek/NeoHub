@@ -20,6 +20,36 @@ using System.Text;
 namespace DSC.TLink.DLSProNet;
 
 /// <summary>
+/// The fixed DLSProNet <b>short-legacy</b> SectionNumberID command codes (DSC
+/// <c>SectionNumberIDInstructionBuilder</c> over <c>ShortLegacyInstructionHelper</c>). A short-legacy
+/// device always addresses section-number reads/writes with these, whatever a version&gt;=7 option-map
+/// archive stores — those archive values are the <i>networked</i> (GS) builder's command codes and are
+/// wrong for a short-legacy panel, which answers upload command 0xF1 with a 0xF1 data response and NACKs
+/// anything else. These equal <see cref="DlsOptionMapReader"/>'s pre-version-7 defaults, confirmed
+/// byte-for-byte against captured DLS panel traffic (read request <c>..-F1-..</c>, reply <c>..-F1-..</c>).
+/// </summary>
+public static class ShortLegacySectionCommands
+{
+    /// <summary>Section-number read ("upload") command (241).</summary>
+    public const ushort Upload = 0x00F1;
+
+    /// <summary>Section-number write ("download") command (242).</summary>
+    public const ushort Download = 0x00F2;
+
+    /// <summary>Command the panel answers an upload with (241 — same as the request).</summary>
+    public const ushort DataResponse = 0x00F1;
+
+    /// <summary>"Is default" query command (243).</summary>
+    public const ushort IsDefault = 0x00F3;
+
+    /// <summary>"Reset to default" command (244).</summary>
+    public const ushort ResetToDefault = 0x00F4;
+
+    /// <summary>Command the panel answers an "is default" query with (243).</summary>
+    public const ushort IsDefaultResponse = 0x00F3;
+}
+
+/// <summary>
 /// Identity of a panel option, as the DLS option map keys it. A flags byte in the serialized
 /// form decides which of the optional parts are present; absent parts are null here.
 /// </summary>

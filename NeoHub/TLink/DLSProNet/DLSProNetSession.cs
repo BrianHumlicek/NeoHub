@@ -97,6 +97,9 @@ internal sealed class DLSProNetSession : IDLSProNetSession
 
     public bool EncryptionActive { get; }
 
+    /// <inheritdoc />
+    public bool UsesShortLegacyFraming => _useShortLegacyFraming;
+
     /// <summary>
     /// True once the post-header "bring online" handshake has been answered with a device
     /// header. The panel ignores option reads until the device is online, so a session that is

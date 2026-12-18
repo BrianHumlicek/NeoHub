@@ -47,6 +47,7 @@ public class SectionNumberReadWriteTests
 
         public DeviceHeader DeviceHeader => throw new NotSupportedException();
         public bool EncryptionActive => true;
+        public bool UsesShortLegacyFraming => false;
 
         public Task<Result<DLSProNetInstruction>> SendCommandAsync(DLSProNetInstruction request, CancellationToken ct = default)
         {
