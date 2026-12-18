@@ -1,0 +1,410 @@
+@page "/dls"
+@using System.Net
+@using DSC.TLink
+@using DSC.TLink.DLSProNet
+@using NeoHub.Services.DLSProNet
+@inject IDlsArchiveIndex ArchiveIndex
+@inject ILoggerFactory LoggerFactory
+@inject ISnackbar Snackbar
+@inject IDialogService DialogService
+@implements IAsyncDisposable
+
+<PageTitle>DLS Panel</PageTitle>
+
+<MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="mt-4">
+
+    <MudPaper Class="pa-3 mb-4">
+        <MudStack Row="true" Spacing="4" AlignItems="AlignItems.Center">
+            <MudIcon Icon="@Icons.Material.Filled.SettingsEthernet" Size="Size.Large" />
+            <MudTextField @bind-Value="_ip" Label="Panel IP address" Variant="Variant.Outlined"
+                          Margin="Margin.Dense" Disabled="@(_connected || _connecting)" Style="max-width:220px;" />
+            <MudNumericField @bind-Value="_port" Label="Port" Variant="Variant.Outlined" Margin="Margin.Dense"
+                             Min="1" Max="65535" Disabled="@(_connected || _connecting)" Style="max-width:120px;" />
+            @if (!_connected)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Cable"
+                           OnClick="ConnectAsync" Disabled="@_connecting">
+                    @(_connecting ? "Connecting…" : "Connect")
+                </MudButton>
+            }
+            else
+            {
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.NetworkPing"
+                           OnClick="PingAsync">Ping</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Error"
+                           StartIcon="@Icons.Material.Filled.LinkOff" OnClick="DisconnectAsync">Disconnect</MudButton>
+            }
+            @if (_connecting)
+            {
+                <MudProgressCircular Indeterminate="true" Size="Size.Small" />
+            }
+        </MudStack>
+
+        @if (_error is not null)
+        {
+            <MudAlert Severity="Severity.Error" Class="mt-3" Dense="true">@_error</MudAlert>
+        }
+    </MudPaper>
+
+    @if (_connected && _header is not null)
+    {
+        <MudPaper Class="pa-3 mb-4">
+            <MudText Typo="Typo.h6" GutterBottom="true">Connected device</MudText>
+            <MudStack Row="true" Spacing="6" Wrap="Wrap.Wrap">
+                <MudText Typo="Typo.body2"><b>Type</b> 0x@_header.DeviceType.ToString("X4")</MudText>
+                <MudText Typo="Typo.body2"><b>Software</b> v@(_header.SoftwareVersion).@(_header.SoftwareRevision)</MudText>
+                <MudText Typo="Typo.body2"><b>Encryption</b> @(_session!.EncryptionActive ? "active" : "off")</MudText>
+                <MudText Typo="Typo.body2"><b>Device ID</b> @HexCompact(_header.DeviceID)</MudText>
+            </MudStack>
+
+            <MudStack Row="true" Spacing="4" AlignItems="AlignItems.Center" Class="mt-3">
+                <MudText Typo="Typo.body2"><b>Archive</b></MudText>
+                @if (_candidates.Count == 0)
+                {
+                    <MudChip T="string" Color="Color.Warning" Size="Size.Small">
+                        No archive matches device type 0x@_header.DeviceType.ToString("X4")
+                    </MudChip>
+                }
+                else
+                {
+                    <MudSelect T="DlsArchiveEntry" Value="_entry" ValueChanged="OnEntryChanged"
+                               Dense="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                               Style="min-width:360px;" ToStringFunc="EntryLabel">
+                        @foreach (var c in _candidates)
+                        {
+                            <MudSelectItem T="DlsArchiveEntry" Value="c">@EntryLabel(c)</MudSelectItem>
+                        }
+                    </MudSelect>
+                }
+                @if (_mapLoading)
+                {
+                    <MudProgressCircular Indeterminate="true" Size="Size.Small" />
+                }
+            </MudStack>
+        </MudPaper>
+    }
+
+    @if (_rows.Count > 0)
+    {
+        <MudPaper Class="pa-3">
+            <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2">
+                <MudText Typo="Typo.subtitle1">@_rows.Count options · @_filtered.Count shown</MudText>
+                <MudTextField @bind-Value="_filter" @bind-Value:after="ApplyFilter" Placeholder="Filter options…"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
+                              Margin="Margin.Dense" Variant="Variant.Outlined" Immediate="true" Style="max-width:320px;" />
+            </MudStack>
+
+            <MudDataGrid T="OptionRow" Items="_filtered" Dense="true" Hover="true" Virtualize="true"
+                         FixedHeader="true" Height="60vh">
+                <Columns>
+                    <PropertyColumn Property="x => x.Display" Title="Option" />
+                    <PropertyColumn Property="x => x.Sections" Title="Sections" />
+                    <PropertyColumn Property="x => x.Length" Title="Len" />
+                    <TemplateColumn Title="Value (hex)">
+                        <CellTemplate>
+                            <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                                <MudIconButton Icon="@Icons.Material.Filled.Download" Size="Size.Small"
+                                               Disabled="@context.Item.Busy"
+                                               OnClick="@(() => ReadRowAsync(context.Item))" />
+                                <MudText Typo="Typo.body2" Style="font-family:monospace;">
+                                    @(context.Item.ValueHex ?? "—")
+                                </MudText>
+                            </MudStack>
+                        </CellTemplate>
+                    </TemplateColumn>
+                    <TemplateColumn Title="Write (hex)">
+                        <CellTemplate>
+                            <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                                <MudTextField T="string" @bind-Value="context.Item.EditHex" Margin="Margin.Dense"
+                                              Variant="Variant.Outlined" Style="min-width:160px; font-family:monospace;" />
+                                <MudIconButton Icon="@Icons.Material.Filled.Upload" Size="Size.Small"
+                                               Color="Color.Primary" Disabled="@context.Item.Busy"
+                                               OnClick="@(() => WriteRowAsync(context.Item))" />
+                            </MudStack>
+                        </CellTemplate>
+                    </TemplateColumn>
+                </Columns>
+            </MudDataGrid>
+        </MudPaper>
+    }
+    else if (_connected && _map is not null)
+    {
+        <MudAlert Severity="Severity.Info">The resolved option map defines no options.</MudAlert>
+    }
+
+</MudContainer>
+
+@code {
+    private string _ip = "";
+    private int _port = DLSProNetClient.DefaultPort;
+    private bool _connecting;
+    private bool _connected;
+    private bool _mapLoading;
+    private string? _error;
+
+    private DlsPanelSession? _session;
+    private DeviceHeader? _header;
+    private IReadOnlyList<DlsArchiveEntry> _candidates = Array.Empty<DlsArchiveEntry>();
+    private DlsArchiveEntry? _entry;
+    private DlsOptionMap? _map;
+    private DlsOptionAccessor? _accessor;
+
+    private List<OptionRow> _rows = new();
+    private List<OptionRow> _filtered = new();
+    private string _filter = "";
+
+    private readonly CancellationTokenSource _cts = new();
+
+    private async Task ConnectAsync()
+    {
+        _error = null;
+        if (!IPAddress.TryParse(_ip, out var address))
+        {
+            _error = "Enter a valid IP address.";
+            return;
+        }
+
+        _connecting = true;
+        try
+        {
+            var result = await DLSProNetClient.ConnectAsync(address, LoggerFactory, _port, ct: _cts.Token);
+            if (result.IsFailure)
+            {
+                _error = result.Error!.Value.Message;
+                return;
+            }
+
+            _session = result.Value;
+            _header = _session.DeviceHeader;
+            _candidates = ArchiveIndex.FindCandidates(_header.DeviceType);
+            _entry = ArchiveIndex.ResolveBest(_header);
+            _connected = true;
+
+            if (_entry is not null)
+                await LoadMapAsync(_entry);
+            else if (_candidates.Count == 0)
+                Snackbar.Add($"No archive matches device type 0x{_header.DeviceType:X4}.", Severity.Warning);
+            else
+                Snackbar.Add("Several archives match; choose one to load its option map.", Severity.Info);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+            await SafeDisposeSessionAsync();
+        }
+        finally
+        {
+            _connecting = false;
+        }
+    }
+
+    private async Task OnEntryChanged(DlsArchiveEntry entry)
+    {
+        _entry = entry;
+        await LoadMapAsync(entry);
+    }
+
+    private async Task LoadMapAsync(DlsArchiveEntry entry)
+    {
+        _mapLoading = true;
+        _rows = new();
+        _filtered = new();
+        _map = null;
+        _accessor = null;
+        try
+        {
+            _map = await ArchiveIndex.LoadSectionMapAsync(entry, _cts.Token);
+            if (_map is null)
+            {
+                Snackbar.Add($"No section map found for {entry.FileName}.", Severity.Warning);
+                return;
+            }
+
+            _accessor = _session!.CreateOptionAccessor(_map);
+            _rows = _map.Options.Select(o => new OptionRow(o)).ToList();
+            ApplyFilter();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Failed to load option map: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _mapLoading = false;
+        }
+    }
+
+    private void ApplyFilter()
+    {
+        _filtered = string.IsNullOrWhiteSpace(_filter)
+            ? _rows
+            : _rows.Where(r => r.Display.Contains(_filter, StringComparison.OrdinalIgnoreCase)
+                            || r.Sections.Contains(_filter, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
+    private async Task ReadRowAsync(OptionRow row)
+    {
+        if (_accessor is null) return;
+        row.Busy = true;
+        try
+        {
+            var result = await _accessor.ReadOptionAsync(row.Option, _cts.Token);
+            if (result.IsSuccess)
+            {
+                row.ValueHex = ToHex(result.Value);
+                if (string.IsNullOrEmpty(row.EditHex)) row.EditHex = row.ValueHex;
+            }
+            else
+            {
+                Snackbar.Add($"Read failed: {result.Error!.Value.Message}", Severity.Error);
+            }
+        }
+        finally
+        {
+            row.Busy = false;
+        }
+    }
+
+    private async Task WriteRowAsync(OptionRow row)
+    {
+        if (_accessor is null) return;
+
+        var bytes = FromHex(row.EditHex);
+        if (bytes is null)
+        {
+            Snackbar.Add("Value must be hex bytes (e.g. '0A 1F' or '0a1f').", Severity.Error);
+            return;
+        }
+        if (bytes.Length != row.Length)
+        {
+            Snackbar.Add($"Value must be {row.Length} byte(s); got {bytes.Length}.", Severity.Error);
+            return;
+        }
+
+        var ok = await DialogService.ShowMessageBox(
+            "Write to panel",
+            $"Write {bytes.Length} byte(s) to {row.Display}? This changes the panel's configuration.",
+            yesText: "Write", cancelText: "Cancel");
+        if (ok != true) return;
+
+        row.Busy = true;
+        try
+        {
+            var result = await _accessor.WriteOptionAsync(row.Option, bytes, _cts.Token);
+            if (result.IsSuccess)
+            {
+                row.ValueHex = ToHex(bytes);
+                Snackbar.Add("Write acknowledged.", Severity.Success);
+            }
+            else
+            {
+                Snackbar.Add($"Write failed: {result.Error!.Value.Message}", Severity.Error);
+            }
+        }
+        finally
+        {
+            row.Busy = false;
+        }
+    }
+
+    private async Task PingAsync()
+    {
+        if (_session is null) return;
+        var result = await _session.PingAsync(_cts.Token);
+        Snackbar.Add(result.IsSuccess ? "Panel responded." : $"Ping failed: {result.Error!.Value.Message}",
+            result.IsSuccess ? Severity.Success : Severity.Error);
+    }
+
+    private async Task DisconnectAsync()
+    {
+        await SafeDisposeSessionAsync();
+        _connected = false;
+        _header = null;
+        _candidates = Array.Empty<DlsArchiveEntry>();
+        _entry = null;
+        _map = null;
+        _accessor = null;
+        _rows = new();
+        _filtered = new();
+        _error = null;
+    }
+
+    private async Task SafeDisposeSessionAsync()
+    {
+        if (_session is not null)
+        {
+            try { await _session.DisposeAsync(); } catch { /* best effort */ }
+            _session = null;
+        }
+    }
+
+    private static string EntryLabel(DlsArchiveEntry? e) => e is null
+        ? ""
+        : $"{e.FileName} — {e.DeviceType} {e.DeviceVersion}{(string.IsNullOrEmpty(e.DeviceVariant) ? "" : $" [{e.DeviceVariant}]")}";
+
+    private static string HexCompact(byte[]? bytes) =>
+        bytes is null || bytes.Length == 0 ? "—" : Convert.ToHexString(bytes);
+
+    private static string ToHex(byte[] bytes) =>
+        bytes.Length == 0 ? "" : string.Join(" ", bytes.Select(b => b.ToString("X2")));
+
+    private static byte[]? FromHex(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var compact = new string(text.Where(c => !char.IsWhiteSpace(c)).ToArray());
+        if (compact.Length % 2 != 0) return null;
+        try { return Convert.FromHexString(compact); }
+        catch (FormatException) { return null; }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts.Cancel();
+        await SafeDisposeSessionAsync();
+        _cts.Dispose();
+    }
+
+    private sealed class OptionRow
+    {
+        public OptionRow(OptionSectionMap option)
+        {
+            Option = option.Option;
+            Length = option.Sections.Sum(s => s.Length);
+            Display = Describe(option.Option);
+            Sections = string.Join("  ", option.Sections.Select(DescribeSection));
+        }
+
+        public OptionId Option { get; }
+        public int Length { get; }
+        public string Display { get; }
+        public string Sections { get; }
+        public string? ValueHex { get; set; }
+        public string EditHex { get; set; } = "";
+        public bool Busy { get; set; }
+
+        private static string Describe(OptionId id)
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.Append("C").Append(id.CategoryId);
+            if (id.CategoryIndex is { } ci) sb.Append('.').Append(ci);
+            sb.Append(" / T").Append(id.TypeId);
+            if (id.TypeIndex is { } ti) sb.Append('.').Append(ti);
+            if (id.Type2Id is { } t2)
+            {
+                sb.Append(" / T").Append(t2);
+                if (id.Type2Index is { } t2i) sb.Append('.').Append(t2i);
+            }
+            if (id.PartitionIndex is { } pi) sb.Append(" P").Append(pi);
+            return sb.ToString();
+        }
+
+        private static string DescribeSection(MappedSection s)
+        {
+            var nums = string.Join(",", s.SectionNumbers.Select(n => "0x" + n.ToString("X4")));
+            var tag = $"[{nums} i{s.Index}";
+            if (s.ModuleNumber != 0) tag += $" m{s.ModuleNumber}";
+            if (s.Virtual) tag += " v";
+            return tag + "]";
+        }
+    }
+}
