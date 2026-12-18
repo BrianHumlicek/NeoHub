@@ -1,0 +1,140 @@
+// DSC TLink - a communications library for DSC Powerseries NEO alarm panels
+// Copyright (C) 2024 Brian Humlicek
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+using System.IO.Pipelines;
+using System.Net;
+using System.Net.Sockets;
+using Microsoft.Extensions.Logging;
+
+namespace DSC.TLink.DLSProNet;
+
+/// <summary>
+/// Opens a DLSProNet session over TCP. DLS is the initiator: it connects to the
+/// panel's TLink port (3062 by default), and the panel immediately answers with its
+/// cleartext device header, from which the session derives the AES key. This is the
+/// public entry point a host uses to go from an address to a ready
+/// <see cref="DlsPanelSession"/>; the wire transport, framing and instruction layer
+/// stay internal to the library.
+/// </summary>
+public static class DLSProNetClient
+{
+    /// <summary>The panel's default DLSProNet/TLink listening port.</summary>
+    public const int DefaultPort = 3062;
+
+    /// <summary>
+    /// Connect to a panel and complete the DLSProNet handshake. The returned session
+    /// owns the socket and closes it when disposed. On any connect or handshake failure
+    /// the socket is closed and a failed <see cref="Result{T}"/> is returned rather than
+    /// throwing.
+    /// </summary>
+    public static async Task<Result<DlsPanelSession>> ConnectAsync(
+        IPAddress address,
+        ILoggerFactory loggerFactory,
+        int port = DefaultPort,
+        ushort installerCode = 0xCAFE,
+        CancellationToken ct = default)
+    {
+        var tcpClient = new TcpClient();
+        try
+        {
+            await tcpClient.ConnectAsync(address, port, ct);
+        }
+        catch (Exception ex) when (ex is SocketException or OperationCanceledException)
+        {
+            tcpClient.Dispose();
+            var code = ex is OperationCanceledException ? TLinkErrorCode.Cancelled : TLinkErrorCode.Disconnected;
+            return Result<DlsPanelSession>.Fail(code, $"TCP connect to {address}:{port} failed: {ex.Message}");
+        }
+
+        var stream = tcpClient.GetStream();
+        var pipe = new StreamDuplexPipe(stream);
+
+        Result<DLSProNetSession> sessionResult;
+        try
+        {
+            sessionResult = await DLSProNetSession.CreateAsync(pipe, loggerFactory, installerCode, ct);
+        }
+        catch
+        {
+            tcpClient.Dispose();
+            throw;
+        }
+
+        if (sessionResult.IsFailure)
+        {
+            tcpClient.Dispose();
+            return Result<DlsPanelSession>.Fail(sessionResult.Error!.Value);
+        }
+
+        return Result<DlsPanelSession>.Ok(new DlsPanelSession(sessionResult.Value, tcpClient));
+    }
+
+    /// <summary>Adapts a duplex <see cref="Stream"/> (a connected socket) to an <see cref="IDuplexPipe"/>.</summary>
+    private sealed class StreamDuplexPipe : IDuplexPipe
+    {
+        public StreamDuplexPipe(Stream stream)
+        {
+            Input = PipeReader.Create(stream);
+            Output = PipeWriter.Create(stream);
+        }
+
+        public PipeReader Input { get; }
+        public PipeWriter Output { get; }
+    }
+}
+
+/// <summary>
+/// A connected panel session: the device header the panel reported, whether encryption is
+/// active, a liveness ping, and a factory for an <see cref="DlsOptionAccessor"/> bound to a
+/// parsed option map. Disposing the session closes the underlying socket. The raw
+/// instruction/transport layer the session runs on is not exposed.
+/// </summary>
+public sealed class DlsPanelSession : IAsyncDisposable
+{
+    private readonly IDLSProNetSession _session;
+    private readonly TcpClient _tcpClient;
+
+    internal DlsPanelSession(IDLSProNetSession session, TcpClient tcpClient)
+    {
+        _session = session;
+        _tcpClient = tcpClient;
+    }
+
+    /// <summary>The panel's device header, parsed from its first cleartext message.</summary>
+    public DeviceHeader DeviceHeader => _session.DeviceHeader;
+
+    /// <summary>True once a session key was derived from the header and encryption is active.</summary>
+    public bool EncryptionActive => _session.EncryptionActive;
+
+    /// <summary>
+    /// Bind a parsed option map to this session for reading and writing option values.
+    /// The same session can back accessors for more than one map.
+    /// </summary>
+    public DlsOptionAccessor CreateOptionAccessor(DlsOptionMap map) => new(map, _session);
+
+    /// <summary>Send a NOP heartbeat; a successful result means the panel answered.</summary>
+    public async Task<Result> PingAsync(CancellationToken ct = default)
+    {
+        var reply = await _session.NopAsync(ct);
+        return reply.IsSuccess ? Result.Ok() : Result.Fail(reply.Error!.Value);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _session.DisposeAsync();
+        _tcpClient.Dispose();
+    }
+}

@@ -106,6 +106,9 @@ public sealed class DlsOptionMap
     public required ushort ResetToDefaultCommand { get; init; }
     public required ushort IsDefaultResponseCommand { get; init; }
     public required IReadOnlyList<OptionSectionMap> Options { get; init; }
+
+    /// <summary>Parse a DLS section-number option-map archive (a <c>.sec.bin</c>).</summary>
+    public static DlsOptionMap Parse(byte[] data) => DlsOptionMapReader.Parse(data);
 }
 
 /// <summary>
