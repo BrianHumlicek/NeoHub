@@ -160,12 +160,12 @@ public class SectionNumberIdTests
         {
             new SectionNumberIdRange { SectionNumbers = new ushort[] { 0x1320 } },
         });
-        byte[] frame = new DLSProNetInstruction(0x0007, collection.GetByteValue()).Encode();
+        byte[] frame = new DLSProNetInstruction(0x0007, collection.GetByteValue()).Encode(0x0000, 0x01);
 
         var decoded = DLSProNetInstruction.Decode(frame);
         Assert.True(decoded.IsSuccess);
-        Assert.Equal(0x0007, decoded.Value.Command);
-        Assert.Equal(collection.GetByteValue(), decoded.Value.Data.ToArray());
+        Assert.Equal(0x0007, decoded.Value.Instruction.Command);
+        Assert.Equal(collection.GetByteValue(), decoded.Value.Instruction.Data.ToArray());
     }
 
     [Fact]

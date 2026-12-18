@@ -15,7 +15,10 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 using System;
+using System.Buffers;
+using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using DSC.TLink.DLSProNet;
@@ -52,6 +55,12 @@ public class DLSProNetSessionTests
     };
 
     private static readonly byte[] ReplyPayload = { 0x00, 0x06, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6 };
+
+    // Key that HeaderPayload's fake KeyID (00 03 11 22 33 44) derives to; matches DLSProNetReadWriteTests.
+    private static readonly byte[] ExpectedKey =
+    {
+        0x20, 0x60, 0x04, 0x84, 0xE6, 0x80, 0x08, 0x39, 0x24, 0x42, 0x5C, 0x00, 0xD8, 0xB6, 0x31, 0xA2,
+    };
 
     private static readonly byte[] InboundConsoleHeader = { 0x01, 0x00, 0x00 };
 
@@ -97,5 +106,94 @@ public class DLSProNetSessionTests
 
         Assert.True(exchange.IsSuccess, exchange.IsFailure ? exchange.Error!.Value.ToString() : null);
         Assert.Equal(ReplyPayload, exchange.Value.ToArray());
+    }
+
+    // Synthetic panel address used for the connect-through-GS step (TEST-NET-1, RFC 5737).
+    private static readonly IPAddress PanelAddress = IPAddress.Parse("192.0.2.1");
+    private const ushort ConsolePassword = 0xCAFE;
+
+    [Fact]
+    public async Task BringOnline_runs_console_handshake_then_parses_relayed_header()
+    {
+        // The panel answers each console step in turn: access-code OK, connect-through-GS OK,
+        // then a relay reply (0x0003) carrying its device header. Reuse HeaderPayload as that header.
+        var inbound = CleartextHeaderWire()
+            .Concat(EncryptedConsoleReplyWire(DlsConsoleFrame.AccessCodeResponseCommand, new byte[] { 0x00 }))
+            .Concat(EncryptedConsoleReplyWire(DlsConsoleFrame.ConnectThroughGsResponseCommand, new byte[] { 0x00 }))
+            .Concat(EncryptedConsoleReplyWire(DlsConsoleFrame.RelayResponseCommand, HeaderPayload))
+            .ToArray();
+        var pipe = TestDuplexPipe.WithInbound(inbound);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var createResult = await DLSProNetSession.CreateAsync(
+            pipe, NullLoggerFactory.Instance, ConsolePassword, PanelAddress, cts.Token);
+        Assert.True(createResult.IsSuccess, createResult.IsFailure ? createResult.Error!.Value.ToString() : null);
+        await using var session = createResult.Value;
+
+        Assert.False(session.IsOnline);
+
+        var online = await session.BringOnlineAsync(cts.Token);
+
+        Assert.True(online.IsSuccess, online.IsFailure ? online.Error!.Value.ToString() : null);
+        Assert.True(session.IsOnline);
+        Assert.NotNull(session.OnlineHeader);
+        Assert.Equal(0x0329, session.OnlineHeader!.DeviceType);
+
+        // The three outbound console frames, in order.
+        var sent = await DecodeOutboundConsoleFramesAsync(pipe, expectedFrames: 3);
+
+        // Step 1: console access-code (0x5001), body = console password nibble-expanded.
+        Assert.Equal(DlsConsoleFrame.AccessCodeCommand, sent[0].Command);
+        Assert.Equal(new byte[] { 0x0C, 0x0A, 0x0F, 0x0E }, sent[0].Body);
+
+        // Step 2: connect-through-GS (0xE000), body = panel IPv4 bytes.
+        Assert.Equal(DlsConsoleFrame.ConnectThroughGsCommand, sent[1].Command);
+        Assert.Equal(PanelAddress.GetAddressBytes(), sent[1].Body);
+
+        // Step 3: relay (0x0007) wrapping RequestToTransmitHeader (0x21), no data, sequence 0.
+        Assert.Equal(DlsConsoleFrame.RelayCommand, sent[2].Command);
+        var instruction = DLSProNetInstruction.Decode(sent[2].Body);
+        Assert.True(instruction.IsSuccess, instruction.IsFailure ? instruction.Error!.Value.ToString() : null);
+        Assert.Equal((ushort)DLSProNetCommand.RequestToTransmitHeader, instruction.Value.Instruction.Command);
+        Assert.Empty(instruction.Value.Instruction.Data.ToArray());
+        Assert.Equal(0x0000, instruction.Value.Sequence);
+    }
+
+    // An encrypted frame carrying a console reply with the given command and body.
+    private static byte[] EncryptedConsoleReplyWire(ushort command, byte[] body)
+    {
+        using var framing = new DlsAesFraming();
+        framing.ActivateEncryption(ExpectedKey);
+        var console = DlsConsoleFrame.Build(command, body);
+        var frame = TLinkFrameCodec.Encode(InboundConsoleHeader, console);
+        return framing.WriteFrame(frame).Value;
+    }
+
+    // Drain all outbound bytes once, then decrypt + deframe each length-prefixed frame and parse
+    // its console frame. (The outbound pipe is never completed, so it must be read exactly once.)
+    private static async Task<(ushort Command, byte[] Body)[]> DecodeOutboundConsoleFramesAsync(
+        TestDuplexPipe pipe, int expectedFrames)
+    {
+        var outbound = await pipe.ReadOutboundAsync();
+
+        using var framing = new DlsAesFraming();
+        framing.ActivateEncryption(ExpectedKey);
+
+        var result = new List<(ushort, byte[])>();
+        var buffer = new ReadOnlySequence<byte>(outbound);
+        while (framing.TryReadFrame(ref buffer, out var frame))
+        {
+            Assert.True(frame.IsSuccess, frame.IsFailure ? frame.Error!.Value.ToString() : null);
+
+            var message = TLinkFrameCodec.Decode(frame.Value);
+            Assert.True(message.IsSuccess, message.IsFailure ? message.Error!.Value.ToString() : null);
+
+            var console = DlsConsoleFrame.Parse(message.Value.Payload.Span);
+            Assert.True(console.IsSuccess, console.IsFailure ? console.Error!.Value.ToString() : null);
+            result.Add((console.Value.Command, console.Value.Body));
+        }
+
+        Assert.Equal(expectedFrames, result.Count);
+        return result.ToArray();
     }
 }

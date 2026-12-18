@@ -117,6 +117,49 @@ public class DLSProNetTypedCommandTests
         Assert.Equal(TLinkErrorCode.Nack, reply.Error!.Value.Code);
     }
 
+    [Fact]
+    public async Task Sequence_number_advances_across_commands()
+    {
+        var ack = new DLSProNetInstruction(DLSProNetCommand.ACK, ReadOnlyMemory<byte>.Empty);
+        // Two replies: the first echoes sequence 0, the second echoes 1 — matching the session's
+        // incrementing counter. If the session did not advance, the second exchange would mismatch.
+        var inbound = CleartextHeaderWire()
+            .Concat(EncryptedReplyWire(ack, 0x0000))
+            .Concat(EncryptedReplyWire(ack, 0x0001))
+            .ToArray();
+        var pipe = TestDuplexPipe.WithInbound(inbound);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var createResult = await DLSProNetSession.CreateAsync(pipe, NullLoggerFactory.Instance, ct: cts.Token);
+        Assert.True(createResult.IsSuccess, createResult.IsFailure ? createResult.Error!.Value.ToString() : null);
+        await using var session = createResult.Value;
+
+        var first = await session.NopAsync(cts.Token);
+        Assert.True(first.IsSuccess, first.IsFailure ? first.Error!.Value.ToString() : null);
+
+        var second = await session.NopAsync(cts.Token);
+        Assert.True(second.IsSuccess, second.IsFailure ? second.Error!.Value.ToString() : null);
+    }
+
+    [Fact]
+    public async Task Reply_with_wrong_sequence_is_rejected()
+    {
+        var ack = new DLSProNetInstruction(DLSProNetCommand.ACK, ReadOnlyMemory<byte>.Empty);
+        // The panel echoes the wrong sequence (7) for the session's first command (0).
+        var inbound = CleartextHeaderWire().Concat(EncryptedReplyWire(ack, 0x0007)).ToArray();
+        var pipe = TestDuplexPipe.WithInbound(inbound);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var createResult = await DLSProNetSession.CreateAsync(pipe, NullLoggerFactory.Instance, ct: cts.Token);
+        Assert.True(createResult.IsSuccess, createResult.IsFailure ? createResult.Error!.Value.ToString() : null);
+        await using var session = createResult.Value;
+
+        var reply = await session.NopAsync(cts.Token);
+
+        Assert.True(reply.IsFailure);
+        Assert.Equal(TLinkErrorCode.PacketParseError, reply.Error!.Value.Code);
+    }
+
     // ---- helpers ----
 
     private static byte[] CleartextHeaderWire()
@@ -125,11 +168,16 @@ public class DLSProNetTypedCommandTests
         return LengthPrefixed(frame);
     }
 
-    private static byte[] EncryptedReplyWire(DLSProNetInstruction reply)
+    // The session's first command uses sequence 0, which the panel echoes.
+    private static byte[] EncryptedReplyWire(DLSProNetInstruction reply) => EncryptedReplyWire(reply, 0x0000);
+
+    private static byte[] EncryptedReplyWire(DLSProNetInstruction reply, ushort echoedSequence)
     {
         using var framing = new DlsAesFraming();
         framing.ActivateEncryption(ExpectedKey);
-        var frame = TLinkFrameCodec.Encode(InboundConsoleHeader, reply.Encode());
+        // The panel's reply instruction travels inside a console relay reply frame (command 0x0003).
+        var relay = DlsConsoleFrame.Build(DlsConsoleFrame.RelayResponseCommand, reply.Encode(echoedSequence, 0x01));
+        var frame = TLinkFrameCodec.Encode(InboundConsoleHeader, relay);
         return framing.WriteFrame(frame).Value;
     }
 

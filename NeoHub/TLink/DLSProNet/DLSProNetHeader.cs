@@ -37,22 +37,9 @@ namespace DSC.TLink.DLSProNet
 
 		public static ushort CalculateCRC(IEnumerable<byte> data)
 		{
-			ushort crc = 0;
-			foreach (byte @byte in data)
-			{
-				byte workingByte = @byte;
-				for (int index2 = 0; index2 < 8; ++index2)
-				{
-					bool flag = ((workingByte ^ crc) & 1) == 1;
-					crc >>= 1;
-					if (flag)
-					{
-						crc ^= 0xD003;
-					}
-					workingByte = (byte)((workingByte & 1) << 7 | workingByte >> 1);
-				}
-			}
-			return crc;
+			// The header and the command/response envelopes share one CRC (0xD003); see DLSProNetCrc.
+			byte[] bytes = data as byte[] ?? data.ToArray();
+			return DLSProNetCrc.Calculate(bytes);
 		}
 
 		static (List<byte>, List<byte>) parseFraming(IEnumerable<byte> packetBytes)

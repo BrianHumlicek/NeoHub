@@ -22,51 +22,54 @@ namespace DSC.TLink.Tests;
 
 /// <summary>
 /// Known-answer tests for the DLSProNet instruction envelope
-/// ([length][command][data][checksum], big-endian, length = total - 2,
-/// checksum = unsigned sum of all preceding bytes). The vectors are computed by
-/// hand from the protocol rules and use only protocol command constants with
-/// made-up data — no panel data.
+/// ([length][sequence][panel][command][data][crc], big-endian, length = total - 2, crc = the
+/// 0xD003 DLSProNet CRC over all preceding bytes). The CRC vectors were computed independently
+/// (a reference implementation in Python) and cross-checked against captured DLS traffic, not
+/// derived from the code under test; the data is made-up and uses only protocol command
+/// constants — no panel data. Panel number 1 matches a single networked (IP) connection.
 /// </summary>
 public class DLSProNetInstructionTests
 {
     [Fact]
     public void Encodes_nop_to_known_bytes()
     {
-        // NOP = 0xE006, no data. length = 4 (command + checksum).
-        // checksum = 0x00+0x04+0xE0+0x06 = 0x00EA.
-        var encoded = new DLSProNetInstruction(DLSProNetCommand.NOP, ReadOnlyMemory<byte>.Empty).Encode();
+        // NOP = 0xE006, no data, sequence 0, panel 1. length = 7 (sequence + panel + command + crc).
+        // CRC(00 07 00 00 01 E0 06) = 0x96A1.
+        var encoded = new DLSProNetInstruction(DLSProNetCommand.NOP, ReadOnlyMemory<byte>.Empty).Encode(0x0000, 0x01);
 
-        Assert.Equal(new byte[] { 0x00, 0x04, 0xE0, 0x06, 0x00, 0xEA }, encoded);
+        Assert.Equal(new byte[] { 0x00, 0x07, 0x00, 0x00, 0x01, 0xE0, 0x06, 0x96, 0xA1 }, encoded);
     }
 
     [Fact]
     public void Encodes_command_with_data_to_known_bytes()
     {
-        // command 0x0007, data 12 34 56. length = 7 (command + 3 data + checksum).
-        // checksum = 0x00+0x07+0x00+0x07+0x12+0x34+0x56 = 0x00AA.
-        var encoded = new DLSProNetInstruction(0x0007, new byte[] { 0x12, 0x34, 0x56 }).Encode();
+        // command 0x0007, sequence 0, panel 1, data 12 34 56. length = 10 (sequence + panel + command + 3 data + crc).
+        // CRC(00 0A 00 00 01 00 07 12 34 56) = 0x0040.
+        var encoded = new DLSProNetInstruction(0x0007, new byte[] { 0x12, 0x34, 0x56 }).Encode(0x0000, 0x01);
 
-        Assert.Equal(new byte[] { 0x00, 0x07, 0x00, 0x07, 0x12, 0x34, 0x56, 0x00, 0xAA }, encoded);
+        Assert.Equal(new byte[] { 0x00, 0x0A, 0x00, 0x00, 0x01, 0x00, 0x07, 0x12, 0x34, 0x56, 0x00, 0x40 }, encoded);
     }
 
     [Fact]
-    public void Round_trips_command_and_data()
+    public void Round_trips_sequence_panel_command_and_data()
     {
         var data = new byte[] { 0xA1, 0xB2, 0xC3, 0xD4 };
-        var encoded = new DLSProNetInstruction(0x1234, data).Encode();
+        var encoded = new DLSProNetInstruction(0x1234, data).Encode(0x0042, 0x01);
 
         var decoded = DLSProNetInstruction.Decode(encoded);
 
         Assert.True(decoded.IsSuccess, decoded.IsFailure ? decoded.Error!.Value.ToString() : null);
-        Assert.Equal(0x1234, decoded.Value.Command);
-        Assert.Equal(data, decoded.Value.Data.ToArray());
+        Assert.Equal(0x0042, decoded.Value.Sequence);
+        Assert.Equal(0x01, decoded.Value.PanelNumber);
+        Assert.Equal(0x1234, decoded.Value.Instruction.Command);
+        Assert.Equal(data, decoded.Value.Instruction.Data.ToArray());
     }
 
     [Fact]
-    public void Decode_rejects_bad_checksum()
+    public void Decode_rejects_bad_crc()
     {
-        var encoded = new DLSProNetInstruction(0x0007, new byte[] { 0x12, 0x34, 0x56 }).Encode();
-        encoded[^1] ^= 0xFF; // corrupt the checksum low byte
+        var encoded = new DLSProNetInstruction(0x0007, new byte[] { 0x12, 0x34, 0x56 }).Encode(0x0000, 0x01);
+        encoded[^1] ^= 0xFF; // corrupt the CRC low byte
 
         var decoded = DLSProNetInstruction.Decode(encoded);
 
@@ -77,7 +80,7 @@ public class DLSProNetInstructionTests
     [Fact]
     public void Decode_rejects_length_mismatch()
     {
-        var encoded = new DLSProNetInstruction(0x0007, new byte[] { 0x12, 0x34, 0x56 }).Encode();
+        var encoded = new DLSProNetInstruction(0x0007, new byte[] { 0x12, 0x34, 0x56 }).Encode(0x0000, 0x01);
         encoded[1] ^= 0x01; // corrupt the declared length
 
         var decoded = DLSProNetInstruction.Decode(encoded);

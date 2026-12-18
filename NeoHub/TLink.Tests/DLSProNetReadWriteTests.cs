@@ -158,7 +158,10 @@ public class DLSProNetReadWriteTests
     {
         using var framing = new DlsAesFraming();
         framing.ActivateEncryption(ExpectedKey);
-        var frame = TLinkFrameCodec.Encode(InboundConsoleHeader, reply.Encode());
+        // The session's first (and here only) command uses sequence 0, which the panel echoes.
+        // The panel's reply instruction travels inside a console relay reply frame (command 0x0003).
+        var relay = DlsConsoleFrame.Build(DlsConsoleFrame.RelayResponseCommand, reply.Encode(0x0000, 0x01));
+        var frame = TLinkFrameCodec.Encode(InboundConsoleHeader, relay);
         return framing.WriteFrame(frame).Value;
     }
 
@@ -175,9 +178,15 @@ public class DLSProNetReadWriteTests
         var message = TLinkFrameCodec.Decode(frame.Value);
         Assert.True(message.IsSuccess, message.IsFailure ? message.Error!.Value.ToString() : null);
 
-        var instruction = DLSProNetInstruction.Decode(message.Value.Payload.Span);
+        // The instruction is wrapped in a console relay frame (command 0x0007).
+        var relay = DlsConsoleFrame.Parse(message.Value.Payload.Span);
+        Assert.True(relay.IsSuccess, relay.IsFailure ? relay.Error!.Value.ToString() : null);
+        Assert.Equal(DlsConsoleFrame.RelayCommand, relay.Value.Command);
+
+        var instruction = DLSProNetInstruction.Decode(relay.Value.Body);
         Assert.True(instruction.IsSuccess, instruction.IsFailure ? instruction.Error!.Value.ToString() : null);
-        return instruction.Value;
+        Assert.Equal(0x0000, instruction.Value.Sequence); // first command of the session
+        return instruction.Value.Instruction;
     }
 
     private static byte[] LengthPrefixed(byte[] frame)

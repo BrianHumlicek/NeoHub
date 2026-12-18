@@ -21,6 +21,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using DSC.TLink.DLSProNet;
+using DSC.TLink.Tests.Support;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -46,6 +47,12 @@ public class DLSProNetClientTests
 
     private static readonly byte[] ExpectedKeyId = { 0x00, 0x03, 0x11, 0x22, 0x33, 0x44 };
 
+    // Key that the fake KeyID derives to; matches DLSProNetSessionTests / DLSProNetReadWriteTests.
+    private static readonly byte[] ExpectedKey =
+    {
+        0x20, 0x60, 0x04, 0x84, 0xE6, 0x80, 0x08, 0x39, 0x24, 0x42, 0x5C, 0x00, 0xD8, 0xB6, 0x31, 0xA2,
+    };
+
     private static readonly byte[] InboundConsoleHeader = { 0x01, 0x00, 0x00 };
 
     private static byte[] CleartextHeaderWire()
@@ -58,6 +65,15 @@ public class DLSProNetClientTests
         return wire;
     }
 
+    // The panel's reply to the online handshake: a device header, encrypted (reuse HeaderPayload).
+    private static byte[] EncryptedHeaderReplyWire()
+    {
+        using var framing = new DlsAesFraming();
+        framing.ActivateEncryption(ExpectedKey);
+        var frame = TLinkFrameCodec.Encode(InboundConsoleHeader, HeaderPayload);
+        return framing.WriteFrame(frame).Value;
+    }
+
     [Fact]
     public async Task Connects_over_tcp_and_activates_encryption()
     {
@@ -66,12 +82,21 @@ public class DLSProNetClientTests
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
 
-        // Server: accept, send the cleartext header, hold the socket open.
+        // Server: accept, send the cleartext header, wait for the client's online-handshake
+        // request, answer it with an encrypted device header, then hold the socket open.
         var serverTask = Task.Run(async () =>
         {
             using var server = await listener.AcceptTcpClientAsync(cts.Token);
             var stream = server.GetStream();
             await stream.WriteAsync(CleartextHeaderWire(), cts.Token);
+            await stream.FlushAsync(cts.Token);
+
+            // Drain the client's RequestToTransmitHeader before replying, so the reply lands after
+            // the client is reading for it (request/response, as a real panel behaves).
+            var scratch = new byte[256];
+            await stream.ReadAsync(scratch, cts.Token);
+
+            await stream.WriteAsync(EncryptedHeaderReplyWire(), cts.Token);
             await stream.FlushAsync(cts.Token);
             // Keep the connection open until the client has read and the test completes.
             await Task.Delay(TimeSpan.FromSeconds(2), cts.Token).ContinueWith(_ => { });

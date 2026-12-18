@@ -19,33 +19,52 @@ using DSC.TLink.Extensions;
 namespace DSC.TLink.DLSProNet;
 
 /// <summary>
-/// The DLSProNet instruction envelope (L3), carried as the TLink frame payload.
-/// Layout, all multi-byte fields big-endian:
+/// The DLSProNet instruction envelope (L3), carried as the TLink frame payload. It is the
+/// logical unit — a command and its data; the per-session <em>sequence number</em> is a
+/// transport concern the session stamps on at send time (see <see cref="Encode(ushort)"/>),
+/// not part of the instruction's identity.
+///
+/// Wire layout, all multi-byte fields big-endian:
 /// <code>
-///   [length][command][data...][checksum]
+///   [length][sequence][panel][command][data...][crc]
 /// </code>
 /// <list type="bullet">
-/// <item><description><c>length</c> (ushort) counts the bytes that follow it — command + data + checksum.</description></item>
+/// <item><description><c>length</c> (ushort) counts the bytes that follow it — sequence + panel + command + data + crc.</description></item>
+/// <item><description><c>sequence</c> (ushort) is the session's per-command counter; the panel echoes it so the session can match reply to request.</description></item>
+/// <item><description><c>panel</c> (byte) is the panel number on the connection (1 for a single IP/network connection).</description></item>
 /// <item><description><c>command</c> (ushort) is the command code (see <see cref="DLSProNetCommand"/>).</description></item>
-/// <item><description><c>checksum</c> (ushort) is the unsigned sum of every preceding byte (length + command + data).</description></item>
+/// <item><description><c>crc</c> (ushort) is the <see cref="DLSProNetCrc"/> 0xD003 CRC over every preceding byte (length + sequence + panel + command + data).</description></item>
 /// </list>
-/// This re-expresses the panel-side framing the DLS client performs in
-/// TLInstructionHelper.AddCommandHeader + Instructions.AddChecksum.
+/// This re-expresses the network-side framing the DLS client performs in
+/// Tyco.TSP.Communications.Instructions.NetworkedDLSPRONETInstructionHelper.AddCommandHeader + AddCRC
+/// (the panel-number byte is the networked helper's addition over the base DLSPRONETInstructionHelper;
+/// DLS uses the networked helper for IP connections, which is how NeoHub reaches the panel).
 /// </summary>
 internal readonly record struct DLSProNetInstruction(ushort Command, ReadOnlyMemory<byte> Data)
 {
     private const int LengthFieldSize = 2;
+    private const int SequenceFieldSize = 2;
+    private const int PanelFieldSize = 1;
     private const int CommandFieldSize = 2;
-    private const int ChecksumSize = 2;
-    private const int OverheadSize = LengthFieldSize + CommandFieldSize + ChecksumSize;
+    private const int CrcSize = 2;
+
+    // Bytes before the data: length + sequence + panel + command.
+    private const int HeaderSize = LengthFieldSize + SequenceFieldSize + PanelFieldSize + CommandFieldSize;
+
+    // Non-data bytes in a frame: header + trailing CRC.
+    private const int OverheadSize = HeaderSize + CrcSize;
 
     public DLSProNetInstruction(DLSProNetCommand command, ReadOnlyMemory<byte> data)
         : this((ushort)command, data) { }
 
     public DLSProNetCommand CommandCode => (DLSProNetCommand)Command;
 
-    /// <summary>Serialize this instruction to its wire bytes.</summary>
-    public byte[] Encode()
+    /// <summary>
+    /// Serialize this instruction to its wire bytes under the given per-command
+    /// <paramref name="sequence"/> number and <paramref name="panelNumber"/> (both assigned and
+    /// owned by the session).
+    /// </summary>
+    public byte[] Encode(ushort sequence, byte panelNumber)
     {
         var data = Data.Span;
         int total = OverheadSize + data.Length;
@@ -54,51 +73,47 @@ internal readonly record struct DLSProNetInstruction(ushort Command, ReadOnlyMem
         ushort bytesToFollow = (ushort)(total - LengthFieldSize);
         buffer[0] = bytesToFollow.HighByte();
         buffer[1] = bytesToFollow.LowByte();
-        buffer[2] = Command.HighByte();
-        buffer[3] = Command.LowByte();
-        data.CopyTo(buffer.AsSpan(LengthFieldSize + CommandFieldSize));
+        buffer[2] = sequence.HighByte();
+        buffer[3] = sequence.LowByte();
+        buffer[4] = panelNumber;
+        buffer[5] = Command.HighByte();
+        buffer[6] = Command.LowByte();
+        data.CopyTo(buffer.AsSpan(HeaderSize));
 
-        ushort checksum = Sum(buffer.AsSpan(0, total - ChecksumSize));
-        buffer[total - ChecksumSize] = checksum.HighByte();
-        buffer[total - 1] = checksum.LowByte();
+        ushort crc = DLSProNetCrc.Calculate(buffer.AsSpan(0, total - CrcSize));
+        buffer[total - CrcSize] = crc.HighByte();
+        buffer[total - 1] = crc.LowByte();
         return buffer;
     }
 
     /// <summary>
-    /// Parse and validate an instruction envelope: verifies the declared length
-    /// and the trailing checksum before returning the command and its data.
+    /// Parse and validate a response envelope: verifies the declared length and the trailing
+    /// CRC, then returns the echoed sequence and panel numbers alongside the command and its
+    /// data. The session checks the sequence against the request it sent.
     /// </summary>
-    public static Result<DLSProNetInstruction> Decode(ReadOnlySpan<byte> buffer)
+    public static Result<(ushort Sequence, byte PanelNumber, DLSProNetInstruction Instruction)> Decode(ReadOnlySpan<byte> buffer)
     {
         if (buffer.Length < OverheadSize)
-            return Result<DLSProNetInstruction>.Fail(
-                TLinkErrorCode.PacketParseError, $"Instruction too short: {buffer.Length} bytes");
+            return Fail($"Instruction too short: {buffer.Length} bytes");
 
         ushort declaredLength = MakeWord(buffer[0], buffer[1]);
         if (declaredLength != buffer.Length - LengthFieldSize)
-            return Result<DLSProNetInstruction>.Fail(
-                TLinkErrorCode.PacketParseError,
-                $"Length mismatch: header declares {declaredLength}, actual {buffer.Length - LengthFieldSize}");
+            return Fail($"Length mismatch: header declares {declaredLength}, actual {buffer.Length - LengthFieldSize}");
 
-        ushort expected = Sum(buffer[..^ChecksumSize]);
-        ushort actual = MakeWord(buffer[^ChecksumSize], buffer[^1]);
+        ushort expected = DLSProNetCrc.Calculate(buffer[..^CrcSize]);
+        ushort actual = MakeWord(buffer[^CrcSize], buffer[^1]);
         if (expected != actual)
-            return Result<DLSProNetInstruction>.Fail(
-                TLinkErrorCode.PacketParseError,
-                $"Checksum mismatch: expected 0x{expected:X4}, got 0x{actual:X4}");
+            return Fail($"CRC mismatch: expected 0x{expected:X4}, got 0x{actual:X4}");
 
-        ushort command = MakeWord(buffer[2], buffer[3]);
-        var data = buffer[(LengthFieldSize + CommandFieldSize)..^ChecksumSize].ToArray();
-        return new DLSProNetInstruction(command, data);
+        ushort sequence = MakeWord(buffer[2], buffer[3]);
+        byte panelNumber = buffer[4];
+        ushort command = MakeWord(buffer[5], buffer[6]);
+        var data = buffer[HeaderSize..^CrcSize].ToArray();
+        return Result<(ushort, byte, DLSProNetInstruction)>.Ok((sequence, panelNumber, new DLSProNetInstruction(command, data)));
     }
 
-    private static ushort Sum(ReadOnlySpan<byte> bytes)
-    {
-        ushort sum = 0;
-        foreach (var b in bytes)
-            sum += b;
-        return sum;
-    }
+    private static Result<(ushort Sequence, byte PanelNumber, DLSProNetInstruction Instruction)> Fail(string message) =>
+        Result<(ushort, byte, DLSProNetInstruction)>.Fail(TLinkErrorCode.PacketParseError, message);
 
     private static ushort MakeWord(byte hi, byte lo) => (ushort)(hi << 8 | lo);
 }

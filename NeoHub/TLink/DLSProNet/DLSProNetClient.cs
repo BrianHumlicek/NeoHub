@@ -39,12 +39,19 @@ public static class DLSProNetClient
     /// owns the socket and closes it when disposed. On any connect or handshake failure
     /// the socket is closed and a failed <see cref="Result{T}"/> is returned rather than
     /// throwing.
+    ///
+    /// <paramref name="consolePassword"/> is the TLink console-session password (the panel's
+    /// "Remote Access" / DLS console code, DSC default 0xCAFE) that authenticates the console
+    /// session during bring-online. It is distinct from the panel installer code used to
+    /// program options. TODO: it currently defaults to the DSC factory value; migrate it to a
+    /// per-connection setting (alongside ConnectionSettings.InstallerCode) and/or a user prompt
+    /// so non-default panels can connect.
     /// </summary>
     public static async Task<Result<DlsPanelSession>> ConnectAsync(
         IPAddress address,
         ILoggerFactory loggerFactory,
         int port = DefaultPort,
-        ushort installerCode = 0xCAFE,
+        ushort consolePassword = 0xCAFE,
         CancellationToken ct = default)
     {
         var tcpClient = new TcpClient();
@@ -65,7 +72,27 @@ public static class DLSProNetClient
         Result<DLSProNetSession> sessionResult;
         try
         {
-            sessionResult = await DLSProNetSession.CreateAsync(pipe, loggerFactory, installerCode, ct);
+            sessionResult = await DLSProNetSession.CreateAsync(pipe, loggerFactory, consolePassword, address, ct);
+
+            if (sessionResult.IsSuccess)
+            {
+                // Bring the device online before handing the session back. This is a separate step
+                // from connecting: the panel ignores option reads until it has answered a
+                // RequestToTransmitHeader. A failure here is deliberately NOT fatal — the socket and
+                // session key are valid, so we return the session (reads will be ignored by the panel
+                // until it is online, and the attempt is logged either way) rather than drop a usable
+                // connection.
+                var online = await sessionResult.Value.BringOnlineAsync(ct);
+                var logger = loggerFactory.CreateLogger<DlsPanelSession>();
+                if (online.IsSuccess)
+                    logger.LogInformation(
+                        "DLSProNet device online; handshake returned device type 0x{DeviceType}",
+                        online.Value.DeviceType.ToString("X4"));
+                else
+                    logger.LogWarning(
+                        "DLSProNet online handshake did not complete ({Error}); the panel may ignore reads until the device is online",
+                        online.Error!.Value);
+            }
         }
         catch
         {
