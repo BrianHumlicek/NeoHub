@@ -329,6 +329,93 @@ internal sealed class FastSerializationReader : BinaryReader
         return new List<T>((T[])array);
     }
 
+    // ---- string dictionary (settings) ---------------------------------------------------
+
+    /// <summary>
+    /// Read a string-keyed, string-valued dictionary (the device settings). Mirrors
+    /// ReadDictionary&lt;string,string&gt;: a tagged key string-array then a tagged value
+    /// string-array, paired by position.
+    /// </summary>
+    public Dictionary<string, string?> ReadStringDictionary()
+    {
+        var keys = ReadTaggedStringArray();
+        var values = ReadTaggedStringArray();
+
+        var dict = new Dictionary<string, string?>(keys.Length);
+        for (int i = 0; i < keys.Length; i++)
+        {
+            var key = keys[i] ?? throw new NotSupportedException("Dictionary key was null.");
+            dict[key] = i < values.Length ? values[i] : null;
+        }
+        return dict;
+    }
+
+    private string?[] ReadTaggedStringArray()
+    {
+        var code = ReadTypeCode();
+        return code switch
+        {
+            SerializedType.NullType => Array.Empty<string?>(),
+            SerializedType.EmptyTypedArrayType => Array.Empty<string?>(),
+            SerializedType.EmptyObjectArrayType => Array.Empty<string?>(),
+            SerializedType.StringArrayType => ReadOptimizedStringArray(),
+            _ => throw new NotSupportedException($"Unsupported string-array tag {code}."),
+        };
+    }
+
+    /// <summary>
+    /// Read an optimized string array: an optimized count then each element, with the
+    /// null-run and duplicate-run optimizations the writer emits. Port of
+    /// ReadOptimizedObjectArray typed to string.
+    /// </summary>
+    public string?[] ReadOptimizedStringArray()
+    {
+        int count = ReadOptimizedInt32();
+        var array = new string?[count];
+        for (int i = 0; i < count; i++)
+        {
+            var code = ReadTypeCode();
+            switch (code)
+            {
+                case SerializedType.NullSequenceType:
+                    i += ReadOptimizedInt32();
+                    break;
+                case SerializedType.DuplicateValueSequenceType:
+                {
+                    var value = ProcessObjectString(ReadTypeCode());
+                    array[i] = value;
+                    int run = ReadOptimizedInt32();
+                    while (run-- > 0)
+                        array[++i] = value;
+                    break;
+                }
+                case SerializedType.NullType:
+                    break;
+                default:
+                    array[i] = ProcessObjectString(code);
+                    break;
+            }
+        }
+        return array;
+    }
+
+    private string? ProcessObjectString(SerializedType code)
+    {
+        if ((int)code < 128)
+            return _stringTokens[(ReadOptimizedInt32() << 7) + (int)code];
+
+        return code switch
+        {
+            SerializedType.NullType => null,
+            SerializedType.EmptyStringType => string.Empty,
+            SerializedType.YStringType => "Y",
+            SerializedType.NStringType => "N",
+            SerializedType.SingleSpaceType => " ",
+            SerializedType.SingleCharStringType => char.ToString(ReadChar()),
+            _ => throw new NotSupportedException($"Unsupported string-array element tag {code}."),
+        };
+    }
+
     // ---- helpers -------------------------------------------------------------------------
 
     private SerializedType ReadTypeCode() => (SerializedType)ReadByte();
