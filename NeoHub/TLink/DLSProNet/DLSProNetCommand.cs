@@ -52,5 +52,10 @@ namespace DSC.TLink.DLSProNet
 		// NACK carrying a one-byte error code in its data (TLInstructionHelper's
 		// error-data response command, 57425).
 		ErrorData = 0xE051,
+
+		// Same NACK as ErrorData but in the Short-Legacy dialect, whose 1-byte command is the
+		// low byte of the networked value (ShortLegacyInstructionHelper reads the command as a
+		// single byte, and its NACK is 0x51). Carries the same one-byte error code.
+		ErrorDataShortLegacy = 0x0051,
 	}
 }
