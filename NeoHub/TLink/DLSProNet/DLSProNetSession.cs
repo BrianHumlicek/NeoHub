@@ -17,6 +17,7 @@
 using DSC.TLink.Extensions;
 using Microsoft.Extensions.Logging;
 using System.IO.Pipelines;
+using System.Net;
 
 namespace DSC.TLink.DLSProNet;
 
@@ -43,30 +44,64 @@ internal sealed class DLSProNetSession : IDLSProNetSession
     // Console-header lead byte: 0x01 selects "data mode" for client → panel frames.
     private const byte DataMode = 0x01;
 
+    // Panel number on the connection. DLS reaches an IP panel over its "networked"
+    // instruction helper, which tags every command with a panel number; for a single
+    // point-to-point IP connection that number is 1 (confirmed against real DLS traffic).
+    private const byte NetworkPanelNumber = 1;
+
+    // Bring-online is answered immediately by the panel in the capture, but DLS allows a
+    // handful of retries (maxretry=6) because the communicator can return a short "not yet"
+    // reply before the panel behind it produces its device header. We mirror that bound.
+    private const int MaxOnlineAttempts = 6;
+
     private readonly DLSTLinkTransport _transport;
     private readonly ILogger<DLSProNetSession> _logger;
     private readonly byte[] _outboundHeader;
+    private readonly ushort _consolePassword;
+    private readonly IPAddress? _panelAddress;
     private readonly SemaphoreSlim _exchangeLock = new(1, 1);
+
+    // Per-command counter the panel echoes; starts at 0 and advances under _exchangeLock.
+    private ushort _sequenceNumber;
 
     private DLSProNetSession(
         DLSTLinkTransport transport,
         ILogger<DLSProNetSession> logger,
         DeviceHeader deviceHeader,
         bool encryptionActive,
-        ushort installerCode)
+        ushort consolePassword,
+        IPAddress? panelAddress)
     {
         _transport = transport;
         _logger = logger;
         DeviceHeader = deviceHeader;
         EncryptionActive = encryptionActive;
+        _consolePassword = consolePassword;
+        _panelAddress = panelAddress;
 
-        // client → panel console header: [data mode][installer code high][installer code low]
-        _outboundHeader = new byte[] { DataMode, installerCode.HighByte(), installerCode.LowByte() };
+        // client → panel console header: [data mode][console password high][console password low].
+        // The DLS default console password is 0xCAFE; AddConsoleHeader emits exactly these bytes.
+        _outboundHeader = new byte[] { DataMode, consolePassword.HighByte(), consolePassword.LowByte() };
     }
 
     public DeviceHeader DeviceHeader { get; }
 
     public bool EncryptionActive { get; }
+
+    /// <summary>
+    /// True once the post-header "bring online" handshake has been answered with a device
+    /// header. The panel ignores option reads until the device is online, so a session that is
+    /// connected and encrypted but not online will see reads time out.
+    /// </summary>
+    public bool IsOnline { get; private set; }
+
+    /// <summary>
+    /// The device header returned by the online handshake (<see cref="DLSProNetCommand.RequestToTransmitHeader"/>).
+    /// For an IP connection to a communicator this is the bridged panel behind it, so it (not the
+    /// communicator's own <see cref="DeviceHeader"/>) identifies the panel that answers reads. Null
+    /// until the handshake succeeds.
+    /// </summary>
+    public DeviceHeader? OnlineHeader { get; private set; }
 
     /// <summary>
     /// Connect a DLSProNet session: read the panel's cleartext device header,
@@ -75,7 +110,8 @@ internal sealed class DLSProNetSession : IDLSProNetSession
     public static async Task<Result<DLSProNetSession>> CreateAsync(
         IDuplexPipe pipe,
         ILoggerFactory loggerFactory,
-        ushort installerCode = 0xCAFE,
+        ushort consolePassword = 0xCAFE,
+        IPAddress? panelAddress = null,
         CancellationToken ct = default)
     {
         var transport = new DLSTLinkTransport(pipe, loggerFactory.CreateLogger<DLSTLinkTransport>());
@@ -116,7 +152,142 @@ internal sealed class DLSProNetSession : IDLSProNetSession
             logger.LogWarning("Device header advertised no KeyID; continuing without encryption");
         }
 
-        return new DLSProNetSession(transport, logger, deviceHeader, encryptionActive, installerCode);
+        return new DLSProNetSession(transport, logger, deviceHeader, encryptionActive, consolePassword, panelAddress);
+    }
+
+    /// <summary>
+    /// Bring the device online after connecting. DLS does not read options until it has sent a
+    /// <see cref="DLSProNetCommand.RequestToTransmitHeader"/> (command 33, no data) and received a
+    /// device header in reply; until then the panel silently ignores commands. This mirrors the DLS
+    /// client's RequestToTransmitHeaderInstruction, whose response handler treats the reply buffer
+    /// as an initial header. On success <see cref="IsOnline"/> becomes true and <see cref="OnlineHeader"/>
+    /// holds the returned header (for an IP connection, the bridged panel behind the communicator).
+    ///
+    /// Runs under <see cref="_exchangeLock"/> and advances the sequence counter, exactly like an
+    /// ordinary command, so it stays ordered with everything that follows. Kept separate from
+    /// <see cref="CreateAsync"/> so connecting (socket + key) and going online (a round trip the
+    /// panel must answer) stay distinct steps, as they are in the DLS client's own state machine.
+    /// </summary>
+    public async Task<Result<DeviceHeader>> BringOnlineAsync(CancellationToken ct = default)
+    {
+        await _exchangeLock.WaitAsync(ct);
+        try
+        {
+            // Step 1: validate the console password (DLS "About to send access code").
+            // The panel ignores the relayed RequestToTransmitHeader until the console
+            // session is authenticated, which is why a bare 0x21 saw no reply.
+            var access = await exchangeConsoleLockedAsync(
+                DlsConsoleFrame.AccessCodeCommand,
+                DlsConsoleFrame.NibbleExpand(_consolePassword),
+                "access-code",
+                DlsConsoleFrame.AccessCodeResponseCommand,
+                ct);
+            if (access.IsFailure)
+                return Result<DeviceHeader>.Fail(access.Error!.Value);
+
+            // Step 2: route the console session to the panel behind the GS/IP communicator
+            // (DLS ConnectToPanelThroughGS). Body is the panel's own IPv4 address.
+            if (_panelAddress is null)
+                return Result<DeviceHeader>.Fail(
+                    TLinkErrorCode.PacketParseError,
+                    "Cannot bring online: panel address is unknown (needed for the connect-through-GS step)");
+
+            var connect = await exchangeConsoleLockedAsync(
+                DlsConsoleFrame.ConnectThroughGsCommand,
+                _panelAddress.GetAddressBytes(),
+                "connect-through-GS",
+                DlsConsoleFrame.ConnectThroughGsResponseCommand,
+                ct);
+            if (connect.IsFailure)
+                return Result<DeviceHeader>.Fail(connect.Error!.Value);
+
+            // Step 3: relay RequestToTransmitHeader (0x21) and read back the panel's device
+            // header. The communicator may first answer with a short "not ready" relay reply
+            // before the panel produces its header, so retry up to MaxOnlineAttempts.
+            Result<(ushort Command, byte Flag, byte[] Body)>? lastRelay = null;
+            for (int attempt = 1; attempt <= MaxOnlineAttempts; attempt++)
+            {
+                ushort sequence = _sequenceNumber++;
+                var instruction = new DLSProNetInstruction(
+                    DLSProNetCommand.RequestToTransmitHeader, ReadOnlyMemory<byte>.Empty)
+                    .Encode(sequence, NetworkPanelNumber);
+                var relayFrame = DlsConsoleFrame.BuildRelay(instruction);
+                _logger.LogDebug(
+                    "DLSProNet RequestToTransmitHeader relay attempt {Attempt} seq={Sequence} payload [{Frame}]",
+                    attempt, sequence, BitConverter.ToString(relayFrame));
+
+                var exchange = await exchangeLockedAsync(relayFrame, ct);
+                if (exchange.IsFailure)
+                    return Result<DeviceHeader>.Fail(exchange.Error!.Value);
+
+                var relay = DlsConsoleFrame.Parse(exchange.Value.Span);
+                if (relay.IsFailure)
+                    return Result<DeviceHeader>.Fail(relay.Error!.Value);
+                lastRelay = relay;
+
+                if (relay.Value.Command != DlsConsoleFrame.RelayResponseCommand)
+                    return Result<DeviceHeader>.Fail(
+                        TLinkErrorCode.PacketParseError,
+                        $"Online relay reply had command 0x{relay.Value.Command:X4}, expected 0x{DlsConsoleFrame.RelayResponseCommand:X4}");
+
+                _logger.LogDebug(
+                    "DLSProNet RequestToTransmitHeader relay reply body [{Body}]",
+                    BitConverter.ToString(relay.Value.Body));
+
+                try
+                {
+                    var header = DLSProNetHeader.ParseInitialHeader(relay.Value.Body.ToList());
+                    OnlineHeader = header;
+                    IsOnline = true;
+                    return Result<DeviceHeader>.Ok(header);
+                }
+                catch (Exception)
+                {
+                    // Short / not-yet-ready reply (e.g. the communicator's 04-51-... ack); retry.
+                }
+            }
+
+            var lastBody = lastRelay is { IsSuccess: true } ? BitConverter.ToString(lastRelay.Value.Value.Body) : "<none>";
+            return Result<DeviceHeader>.Fail(
+                TLinkErrorCode.PacketParseError,
+                $"RequestToTransmitHeader relay never returned a device header after {MaxOnlineAttempts} attempts; last reply body [{lastBody}]");
+        }
+        finally
+        {
+            _exchangeLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Send one console command (not a relayed instruction) and validate the reply: the caller
+    /// must hold <see cref="_exchangeLock"/>. Requires the reply to carry
+    /// <paramref name="expectedResponseCommand"/> with a status byte of 0 (accepted).
+    /// </summary>
+    private async Task<Result> exchangeConsoleLockedAsync(
+        ushort command, byte[] body, string step, ushort expectedResponseCommand, CancellationToken ct)
+    {
+        var frame = DlsConsoleFrame.Build(command, body);
+        _logger.LogDebug("DLSProNet console {Step} request payload [{Frame}]", step, BitConverter.ToString(frame));
+
+        var exchange = await exchangeLockedAsync(frame, ct);
+        if (exchange.IsFailure)
+            return Result.Fail(exchange.Error!.Value);
+
+        var reply = DlsConsoleFrame.Parse(exchange.Value.Span);
+        if (reply.IsFailure)
+            return Result.Fail(reply.Error!.Value);
+
+        if (reply.Value.Command != expectedResponseCommand)
+            return Result.Fail(
+                TLinkErrorCode.PacketParseError,
+                $"Console {step} reply had command 0x{reply.Value.Command:X4}, expected 0x{expectedResponseCommand:X4}");
+
+        if (reply.Value.Body.Length < 1 || reply.Value.Body[0] != 0)
+            return Result.Fail(
+                TLinkErrorCode.PacketParseError,
+                $"Console {step} rejected by panel (status 0x{(reply.Value.Body.Length > 0 ? reply.Value.Body[0] : 0xFF):X2})");
+
+        return Result.Ok();
     }
 
     public async Task<Result<ReadOnlyMemory<byte>>> ExchangeAsync(
@@ -125,15 +296,7 @@ internal sealed class DLSProNetSession : IDLSProNetSession
         await _exchangeLock.WaitAsync(ct);
         try
         {
-            var sendResult = await _transport.SendAsync(_outboundHeader, commandPayload, ct);
-            if (sendResult.IsFailure)
-                return Result<ReadOnlyMemory<byte>>.Fail(sendResult.Error!.Value);
-
-            var readResult = await _transport.ReadMessageAsync(ct);
-            if (readResult.IsFailure)
-                return Result<ReadOnlyMemory<byte>>.Fail(readResult.Error!.Value);
-
-            return Result<ReadOnlyMemory<byte>>.Ok(readResult.Value.Payload);
+            return await exchangeLockedAsync(commandPayload, ct);
         }
         finally
         {
@@ -144,19 +307,76 @@ internal sealed class DLSProNetSession : IDLSProNetSession
     public async Task<Result<DLSProNetInstruction>> SendCommandAsync(
         DLSProNetInstruction request, CancellationToken ct = default)
     {
-        var exchange = await ExchangeAsync(request.Encode(), ct);
-        if (exchange.IsFailure)
-            return Result<DLSProNetInstruction>.Fail(exchange.Error!.Value);
+        await _exchangeLock.WaitAsync(ct);
+        try
+        {
+            // The panel echoes this sequence number; we match it on the reply below.
+            ushort sequence = _sequenceNumber++;
 
-        var decoded = DLSProNetInstruction.Decode(exchange.Value.Span);
-        if (decoded.IsFailure)
-            return decoded;
+            var instructionFrame = request.Encode(sequence, NetworkPanelNumber);
+            // Every DLSProNet instruction travels inside a console relay frame (command 0x0007);
+            // the panel answers with a relay reply (0x0003) carrying the response instruction.
+            var relayFrame = DlsConsoleFrame.BuildRelay(instructionFrame);
+            _logger.LogDebug(
+                "DLSProNet command seq={Sequence} cmd=0x{Command:X4} relay payload [{Frame}]",
+                sequence, request.Command, BitConverter.ToString(relayFrame));
 
-        var nack = DLSProNetNack.Check(decoded.Value);
-        if (nack.IsFailure)
-            return Result<DLSProNetInstruction>.Fail(nack.Error!.Value);
+            var exchange = await exchangeLockedAsync(relayFrame, ct);
+            if (exchange.IsFailure)
+                return Result<DLSProNetInstruction>.Fail(exchange.Error!.Value);
 
-        return decoded;
+            _logger.LogDebug(
+                "DLSProNet relay reply payload [{Payload}]", BitConverter.ToString(exchange.Value.ToArray()));
+
+            var relay = DlsConsoleFrame.Parse(exchange.Value.Span);
+            if (relay.IsFailure)
+                return Result<DLSProNetInstruction>.Fail(relay.Error!.Value);
+
+            if (relay.Value.Command != DlsConsoleFrame.RelayResponseCommand)
+                return Result<DLSProNetInstruction>.Fail(
+                    TLinkErrorCode.PacketParseError,
+                    $"Relay reply had command 0x{relay.Value.Command:X4}, expected 0x{DlsConsoleFrame.RelayResponseCommand:X4}");
+
+            var decoded = DLSProNetInstruction.Decode(relay.Value.Body);
+            if (decoded.IsFailure)
+                return Result<DLSProNetInstruction>.Fail(decoded.Error!.Value);
+
+            var (responseSequence, _, instruction) = decoded.Value;
+            if (responseSequence != sequence)
+                return Result<DLSProNetInstruction>.Fail(
+                    TLinkErrorCode.PacketParseError,
+                    $"Response sequence 0x{responseSequence:X4} does not match request 0x{sequence:X4}");
+
+            var nack = DLSProNetNack.Check(instruction);
+            if (nack.IsFailure)
+                return Result<DLSProNetInstruction>.Fail(nack.Error!.Value);
+
+            return Result<DLSProNetInstruction>.Ok(instruction);
+        }
+        finally
+        {
+            _exchangeLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Send one framed payload and return the panel's next message payload. The caller must
+    /// hold <see cref="_exchangeLock"/>: both the raw <see cref="ExchangeAsync"/> and the typed
+    /// <see cref="SendCommandAsync"/> funnel through here, so a command and its reply are never
+    /// interleaved with another exchange.
+    /// </summary>
+    private async Task<Result<ReadOnlyMemory<byte>>> exchangeLockedAsync(
+        ReadOnlyMemory<byte> commandPayload, CancellationToken ct)
+    {
+        var sendResult = await _transport.SendAsync(_outboundHeader, commandPayload, ct);
+        if (sendResult.IsFailure)
+            return Result<ReadOnlyMemory<byte>>.Fail(sendResult.Error!.Value);
+
+        var readResult = await _transport.ReadMessageAsync(ct);
+        if (readResult.IsFailure)
+            return Result<ReadOnlyMemory<byte>>.Fail(readResult.Error!.Value);
+
+        return Result<ReadOnlyMemory<byte>>.Ok(readResult.Value.Payload);
     }
 
     public Task<Result<DLSProNetInstruction>> NopAsync(CancellationToken ct = default)

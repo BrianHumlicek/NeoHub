@@ -36,6 +36,12 @@ namespace DSC.TLink.DLSProNet
 		// Panel "is-default" data response (TLInstructionHelper.IsDefaultDataResponseCommand = 0x23).
 		IsDefaultDataResponse = 0x0023,
 
+		// Post-header "bring the device online" request. DLS sends this (command 33)
+		// after the panel's unsolicited device header; the panel's response is itself a
+		// device header (the bridged panel behind the communicator). See
+		// RequestToTransmitHeaderInstruction in the DLS client.
+		RequestToTransmitHeader = 0x0021,
+
 		// Encryption handshake request/response (TLInstructionHelper constants 769/770).
 		EncryptionHandshakeRequest = 0x0301,
 		EncryptionHandshakeResponse = 0x0302,
