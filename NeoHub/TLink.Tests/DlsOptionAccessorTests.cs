@@ -1,0 +1,181 @@
+// DSC TLink - a communications library for DSC Powerseries NEO alarm panels
+// Copyright (C) 2024 Brian Humlicek
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using DSC.TLink.DLSProNet;
+using Xunit;
+
+namespace DSC.TLink.Tests;
+
+/// <summary>
+/// Drives the end-to-end option accessor against a fake session: a parsed-shape option map is
+/// joined to the section-number read/write layer, so these assert that an option read issues
+/// the right request and concatenates its sections, and that a write splits the value across
+/// sections and applies masks. Synthetic option/section numbers only.
+/// </summary>
+public class DlsOptionAccessorTests
+{
+    private const ushort Upload = 0x0007;
+    private const ushort Download = 0x0003;
+    private const ushort DataResponse = (ushort)DLSProNetCommand.DataResponse;
+
+    private sealed class FakeSession : IDLSProNetSession
+    {
+        private readonly Queue<Result<DLSProNetInstruction>> _replies = new();
+        public List<DLSProNetInstruction> Requests { get; } = new();
+
+        public void EnqueueReply(DLSProNetInstruction reply) =>
+            _replies.Enqueue(Result<DLSProNetInstruction>.Ok(reply));
+
+        public DeviceHeader DeviceHeader => throw new NotSupportedException();
+        public bool EncryptionActive => true;
+
+        public Task<Result<DLSProNetInstruction>> SendCommandAsync(DLSProNetInstruction request, CancellationToken ct = default)
+        {
+            Requests.Add(request);
+            return Task.FromResult(_replies.Dequeue());
+        }
+
+        public Task<Result<ReadOnlyMemory<byte>>> ExchangeAsync(ReadOnlyMemory<byte> commandPayload, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+        public Task<Result<DLSProNetInstruction>> NopAsync(CancellationToken ct = default) =>
+            throw new NotSupportedException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private static OptionId Opt(ushort category, ushort type) =>
+        new OptionId { CategoryId = category, TypeId = type };
+
+    private static DlsOptionMap MapWith(params OptionSectionMap[] options) => new DlsOptionMap
+    {
+        UploadCommand = Upload,
+        DownloadCommand = Download,
+        DataResponseCommand = DataResponse,
+        IsDefaultCommand = 0,
+        ResetToDefaultCommand = 0,
+        IsDefaultResponseCommand = 0,
+        Options = options,
+    };
+
+    [Fact]
+    public async Task ReadOption_requests_each_section_and_concatenates()
+    {
+        var option = Opt(1, 2);
+        var map = MapWith(new OptionSectionMap
+        {
+            Option = option,
+            Sections = new[]
+            {
+                new MappedSection { SectionNumbers = new ushort[] { 0x1320 }, Length = 2 },
+                new MappedSection { SectionNumbers = new ushort[] { 0x0100 }, Index = 3, Length = 1 },
+            },
+        });
+
+        var session = new FakeSession();
+        session.EnqueueReply(new DLSProNetInstruction(DataResponse, new byte[] { 0xAA, 0xBB, 0xCC }));
+        var accessor = new DlsOptionAccessor(map, session);
+
+        var read = await accessor.ReadOptionAsync(option);
+
+        Assert.True(read.IsSuccess, read.IsFailure ? read.Error!.Value.ToString() : null);
+        Assert.Equal(new byte[] { 0xAA, 0xBB, 0xCC }, read.Value);
+
+        var request = Assert.Single(session.Requests);
+        Assert.Equal(Upload, request.Command);
+        // Two ranges concatenated: 00 13 20 | 01 01 00 02 (second: IndexIsUsed, index-1 = 2).
+        Assert.Equal(new byte[] { 0x00, 0x13, 0x20, 0x01, 0x01, 0x00, 0x02 }, request.Data.ToArray());
+    }
+
+    [Fact]
+    public async Task WriteOption_splits_value_and_applies_masks()
+    {
+        var option = Opt(5, 6);
+        var map = MapWith(new OptionSectionMap
+        {
+            Option = option,
+            Sections = new[]
+            {
+                // Masked: mask has a non-0xFF byte, so it is applied (interleaved).
+                new MappedSection { SectionNumbers = new ushort[] { 0x1320 }, Length = 2, Mask = new byte[] { 0x0F, 0xFF } },
+                // All-0xFF mask => no mask payload.
+                new MappedSection { SectionNumbers = new ushort[] { 0x0059 }, Length = 1, Mask = new byte[] { 0xFF } },
+            },
+        });
+
+        var session = new FakeSession();
+        session.EnqueueReply(new DLSProNetInstruction(DLSProNetCommand.ACK, ReadOnlyMemory<byte>.Empty));
+        var accessor = new DlsOptionAccessor(map, session);
+
+        var write = await accessor.WriteOptionAsync(option, new byte[] { 0xDE, 0xAD, 0x11 });
+
+        Assert.True(write.IsSuccess, write.IsFailure ? write.Error!.Value.ToString() : null);
+        var request = Assert.Single(session.Requests);
+        Assert.Equal(Download, request.Command);
+        // Section 0 masked: flags|0x80 (80 13 20) then interleaved mask/value 0F DE FF AD.
+        // Section 1 unmasked: 00 00 59 then value 11.
+        Assert.Equal(
+            new byte[] { 0x80, 0x13, 0x20, 0x0F, 0xDE, 0xFF, 0xAD, 0x00, 0x00, 0x59, 0x11 },
+            request.Data.ToArray());
+    }
+
+    [Fact]
+    public async Task ReadOption_fails_when_option_absent()
+    {
+        var map = MapWith(); // empty
+        var session = new FakeSession();
+        var accessor = new DlsOptionAccessor(map, session);
+
+        var read = await accessor.ReadOptionAsync(Opt(9, 9));
+
+        Assert.True(read.IsFailure);
+        Assert.Equal(TLinkErrorCode.ConfigurationError, read.Error!.Value.Code);
+        Assert.Empty(session.Requests);
+    }
+
+    [Fact]
+    public async Task WriteOption_rejects_wrong_value_length()
+    {
+        var option = Opt(1, 1);
+        var map = MapWith(new OptionSectionMap
+        {
+            Option = option,
+            Sections = new[] { new MappedSection { SectionNumbers = new ushort[] { 0x1320 }, Length = 2 } },
+        });
+        var session = new FakeSession();
+        var accessor = new DlsOptionAccessor(map, session);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => accessor.WriteOptionAsync(option, new byte[] { 0x01 }));
+    }
+
+    [Fact]
+    public void ToWireRange_and_EffectiveMask_bridge_the_models()
+    {
+        var multi = new MappedSection { SectionNumbers = new ushort[] { 0x0059, 0x005A }, ModuleNumber = 2, Virtual = true, Length = 2, Mask = new byte[] { 0xFF, 0xFF } };
+        var range = multi.ToWireRange();
+
+        Assert.Equal(new ushort[] { 0x0059, 0x005A }, range.SectionNumbers);
+        Assert.Equal((byte)2, range.ModuleNumber);
+        Assert.True(range.Virtual);
+        Assert.Equal((byte)1, range.SectionNumberCount); // one ID, multi-part section numbers
+        Assert.Null(multi.EffectiveMask);                // all-0xFF mask => none
+
+        var masked = multi with { Mask = new byte[] { 0xFF, 0x0F } };
+        Assert.Equal(new byte[] { 0xFF, 0x0F }, masked.EffectiveMask!);
+    }
+}

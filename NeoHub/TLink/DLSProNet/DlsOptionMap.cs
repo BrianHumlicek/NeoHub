@@ -14,6 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+using System.Linq;
 using System.Text;
 
 namespace DSC.TLink.DLSProNet;
@@ -59,6 +60,28 @@ public sealed record MappedSection
 
     /// <summary>Per-byte bit mask for a masked option; null when the whole byte is used.</summary>
     public IReadOnlyList<byte>? Mask { get; init; }
+
+    /// <summary>
+    /// The on-wire section-number range for this section. A section is a single section-number
+    /// ID (<see cref="SectionNumberIdRange.SectionNumberCount"/> == 1); its multi-part section
+    /// numbers become the range's section-number list.
+    /// </summary>
+    public SectionNumberIdRange ToWireRange() => new SectionNumberIdRange
+    {
+        SectionNumbers = SectionNumbers,
+        ModuleNumber = ModuleNumber,
+        Index = Index,
+        SectionNumberCount = 1,
+        Virtual = Virtual,
+    };
+
+    /// <summary>
+    /// The mask to apply on a write, or null when no mask payload is needed. An absent catalog
+    /// mask, or one whose every byte is 0xFF (all bits used), needs no mask — matching the DLS
+    /// client's "all bits used" check.
+    /// </summary>
+    public IReadOnlyList<byte>? EffectiveMask =>
+        Mask is not null && Mask.Any(b => b != 0xFF) ? Mask : null;
 }
 
 /// <summary>An option and the ordered sections it maps to.</summary>
