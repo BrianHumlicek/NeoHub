@@ -6,6 +6,7 @@ using NeoHub.Services.Settings;
 using NeoHub.Services.Diagnostics;
 using NeoHub.Api.WebSocket;
 using NeoHub.Services.PanelConfiguration;
+using NeoHub.Services.DLSProNet;
 using NeoHub.Services.DLSProNet.Catalog;
 using MudBlazor.Services;
 
@@ -88,6 +89,11 @@ namespace NeoHub
             builder.Services.AddSingleton<ICatalogSource>(sp =>
                 new BundledCatalogSource(catalogDirectory, sp.GetRequiredService<ILogger<BundledCatalogSource>>()));
             builder.Services.AddSingleton<IParameterCatalogProvider, ParameterCatalogProvider>();
+
+            // DLSProNet device archive index: resolves a connected panel to the .com.vin that
+            // describes it (and its .sec.bin option map) from the user's DLS install.
+            builder.Services.AddSingleton<IDlsArchiveIndex>(sp =>
+                new DlsArchiveIndex(dlsArchivesPath, sp.GetRequiredService<ILogger<DlsArchiveIndex>>()));
 
             // WebSocket API
             builder.Services.AddSingleton<PanelWebSocketHandler>();
