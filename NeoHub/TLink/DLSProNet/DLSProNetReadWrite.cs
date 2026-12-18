@@ -34,6 +34,16 @@ namespace DSC.TLink.DLSProNet;
 ///   read  request data = [addrHi][addrLo][count]              (reply command = dataResponseCommand)
 ///   write request data = [addrHi][addrLo][data...]            (reply command = ACK)
 /// </summary>
+/// <remarks>
+/// This is the <b>plain linear-address</b> variant (DSC ReadInstruction / WriteInstruction /
+/// FixedLengthReadInstruction). The DLS client also has a <b>section-number-ID</b> variant
+/// (ReadSectionNumberIDsInstruction and friends, addressed by section number rather than a
+/// linear address — see <see cref="SectionNumberIdRange"/>) and a sequence-numbered
+/// <b>networked OptionID</b> variant (command 0x81, CRC-16). Captured TL/DLSProNet panel
+/// traffic uses the section-number-ID path, so this type is a building block for the
+/// linear-address panels, not the wire shape for a section-number panel. Which path a device
+/// uses is a catalog fact (OptionIDSectionNumberMap present => section-number-ID).
+/// </remarks>
 internal sealed class DLSProNetReadWrite
 {
     private readonly IDLSProNetSession _session;
