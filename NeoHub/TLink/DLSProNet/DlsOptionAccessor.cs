@@ -28,18 +28,33 @@ namespace DSC.TLink.DLSProNet;
 public sealed class DlsOptionAccessor
 {
     private readonly DlsOptionMap _map;
+    private readonly IDLSProNetSession _session;
     private readonly SectionNumberReadWrite _readWrite;
     private readonly Dictionary<OptionId, OptionSectionMap> _byOption;
 
     internal DlsOptionAccessor(DlsOptionMap map, IDLSProNetSession session)
     {
         _map = map ?? throw new ArgumentNullException(nameof(map));
+        _session = session ?? throw new ArgumentNullException(nameof(session));
         _readWrite = new SectionNumberReadWrite(session);
 
         _byOption = new Dictionary<OptionId, OptionSectionMap>(map.Options.Count);
         foreach (var option in map.Options)
             _byOption[option.Option] = option;
     }
+
+    // On a short-legacy device the section-number command codes are fixed (0xF1/0xF2/…), not the
+    // networked codes a version>=7 archive carries for the GS path; using the archive's codes there
+    // makes the panel NACK the read (it was sent command 0x09, the low byte of the networked 0xE009,
+    // instead of 0xF1). On a networked device the archive's codes are the right ones.
+    private ushort UploadCommand =>
+        _session.UsesShortLegacyFraming ? ShortLegacySectionCommands.Upload : _map.UploadCommand;
+
+    private ushort DownloadCommand =>
+        _session.UsesShortLegacyFraming ? ShortLegacySectionCommands.Download : _map.DownloadCommand;
+
+    private ushort DataResponseCommand =>
+        _session.UsesShortLegacyFraming ? ShortLegacySectionCommands.DataResponse : _map.DataResponseCommand;
 
     /// <summary>Find an option's section mapping, if the device map defines it.</summary>
     public bool TryGetOption(OptionId option, out OptionSectionMap sectionMap) =>
@@ -71,7 +86,7 @@ public sealed class DlsOptionAccessor
                 Length = sectionMap.Sections[i].Length,
             };
 
-        var read = await _readWrite.ReadAsync(_map.UploadCommand, _map.DataResponseCommand, items, ct);
+        var read = await _readWrite.ReadAsync(UploadCommand, DataResponseCommand, items, ct);
         if (read.IsFailure)
             return Result<byte[]>.Fail(read.Error!.Value);
 
@@ -122,6 +137,6 @@ public sealed class DlsOptionAccessor
             };
         }
 
-        return await _readWrite.WriteAsync(_map.DownloadCommand, items, ct);
+        return await _readWrite.WriteAsync(DownloadCommand, items, ct);
     }
 }

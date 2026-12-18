@@ -45,6 +45,7 @@ public class DlsOptionAccessorTests
 
         public DeviceHeader DeviceHeader => throw new NotSupportedException();
         public bool EncryptionActive => true;
+        public bool UsesShortLegacyFraming { get; set; }
 
         public Task<Result<DLSProNetInstruction>> SendCommandAsync(DLSProNetInstruction request, CancellationToken ct = default)
         {
@@ -100,6 +101,81 @@ public class DlsOptionAccessorTests
         Assert.Equal(Upload, request.Command);
         // Two ranges concatenated: 00 13 20 | 01 01 00 02 (second: IndexIsUsed, index-1 = 2).
         Assert.Equal(new byte[] { 0x00, 0x13, 0x20, 0x01, 0x01, 0x00, 0x02 }, request.Data.ToArray());
+    }
+
+    [Fact]
+    public async Task ReadOption_on_a_short_legacy_device_uses_the_fixed_section_command_not_the_archive_code()
+    {
+        // The map carries networked (GS) command codes, as a version>=7 archive does. A short-legacy
+        // panel must still be read with the fixed short-legacy section command 0xF1, not the map's
+        // code — sending the map's 0xE009 (low byte 0x09) is what the real panel NACKed.
+        const ushort NetworkedUpload = 0xE009;
+        var option = Opt(1, 2);
+        var map = new DlsOptionMap
+        {
+            UploadCommand = NetworkedUpload,
+            DownloadCommand = 0xE00A,
+            DataResponseCommand = NetworkedUpload,
+            IsDefaultCommand = 0,
+            ResetToDefaultCommand = 0,
+            IsDefaultResponseCommand = 0,
+            Options = new[]
+            {
+                new OptionSectionMap
+                {
+                    Option = option,
+                    Sections = new[] { new MappedSection { SectionNumbers = new ushort[] { 0x1320 }, Length = 1 } },
+                },
+            },
+        };
+
+        var session = new FakeSession { UsesShortLegacyFraming = true };
+        // The panel answers an 0xF1 upload with an 0xF1 data response.
+        session.EnqueueReply(new DLSProNetInstruction(ShortLegacySectionCommands.DataResponse, new byte[] { 0x02 }));
+        var accessor = new DlsOptionAccessor(map, session);
+
+        var read = await accessor.ReadOptionAsync(option);
+
+        Assert.True(read.IsSuccess, read.IsFailure ? read.Error!.Value.ToString() : null);
+        Assert.Equal(new byte[] { 0x02 }, read.Value);
+
+        var request = Assert.Single(session.Requests);
+        Assert.Equal(ShortLegacySectionCommands.Upload, request.Command);
+        Assert.Equal(0x00F1, request.Command);
+    }
+
+    [Fact]
+    public async Task WriteOption_on_a_short_legacy_device_uses_the_fixed_section_command()
+    {
+        var option = Opt(5, 6);
+        var map = new DlsOptionMap
+        {
+            UploadCommand = 0xE009,
+            DownloadCommand = 0xE00A,
+            DataResponseCommand = 0xE009,
+            IsDefaultCommand = 0,
+            ResetToDefaultCommand = 0,
+            IsDefaultResponseCommand = 0,
+            Options = new[]
+            {
+                new OptionSectionMap
+                {
+                    Option = option,
+                    Sections = new[] { new MappedSection { SectionNumbers = new ushort[] { 0x1320 }, Length = 1 } },
+                },
+            },
+        };
+
+        var session = new FakeSession { UsesShortLegacyFraming = true };
+        session.EnqueueReply(new DLSProNetInstruction(DLSProNetCommand.ACK, ReadOnlyMemory<byte>.Empty));
+        var accessor = new DlsOptionAccessor(map, session);
+
+        var write = await accessor.WriteOptionAsync(option, new byte[] { 0x02 });
+
+        Assert.True(write.IsSuccess, write.IsFailure ? write.Error!.Value.ToString() : null);
+        var request = Assert.Single(session.Requests);
+        Assert.Equal(ShortLegacySectionCommands.Download, request.Command);
+        Assert.Equal(0x00F2, request.Command);
     }
 
     [Fact]

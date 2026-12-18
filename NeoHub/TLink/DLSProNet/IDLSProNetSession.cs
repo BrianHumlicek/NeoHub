@@ -30,6 +30,14 @@ internal interface IDLSProNetSession : IAsyncDisposable
     bool EncryptionActive { get; }
 
     /// <summary>
+    /// True once bring-online latched the <b>short-legacy</b> instruction dialect (the panel/communicator
+    /// rejected the networked envelope and answered the short-legacy one). A short-legacy device uses the
+    /// fixed short-legacy SectionNumberID command codes (<see cref="ShortLegacySectionCommands"/>), not the
+    /// networked read/write command codes that a version&gt;=7 option-map archive stores for the GS path.
+    /// </summary>
+    bool UsesShortLegacyFraming { get; }
+
+    /// <summary>
     /// Send one command payload (wrapped in the client console header) and wait
     /// for the panel's next message, returning its payload. DLSProNet is strictly
     /// sequential, so calls are serialized.
