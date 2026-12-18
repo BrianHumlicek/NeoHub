@@ -25,13 +25,13 @@ namespace DSC.TLink.DLSProNet;
 /// are joined into (or split from) the option's full value. Masks come from the map; every
 /// section is a single section-number ID.
 /// </summary>
-internal sealed class DlsOptionAccessor
+public sealed class DlsOptionAccessor
 {
     private readonly DlsOptionMap _map;
     private readonly SectionNumberReadWrite _readWrite;
     private readonly Dictionary<OptionId, OptionSectionMap> _byOption;
 
-    public DlsOptionAccessor(DlsOptionMap map, IDLSProNetSession session)
+    internal DlsOptionAccessor(DlsOptionMap map, IDLSProNetSession session)
     {
         _map = map ?? throw new ArgumentNullException(nameof(map));
         _readWrite = new SectionNumberReadWrite(session);

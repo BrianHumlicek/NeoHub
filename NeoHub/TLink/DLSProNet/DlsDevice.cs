@@ -52,6 +52,9 @@ public sealed class DlsDevice
     public string? SectionsFileName => Setting(SectionsFileSetting);
 
     private string? Setting(string key) => Settings.TryGetValue(key, out var value) ? value : null;
+
+    /// <summary>Parse a DLS device archive header (a <c>.com.vin</c>).</summary>
+    public static DlsDevice Parse(byte[] data) => DlsDeviceReader.Parse(data);
 }
 
 /// <summary>
