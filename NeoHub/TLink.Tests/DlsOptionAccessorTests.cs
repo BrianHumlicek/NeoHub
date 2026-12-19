@@ -39,6 +39,7 @@ public class DlsOptionAccessorTests
     {
         private readonly Queue<Result<DLSProNetInstruction>> _replies = new();
         public List<DLSProNetInstruction> Requests { get; } = new();
+        public List<DLSProNetInstruction> DirectRequests { get; } = new();
 
         public void EnqueueReply(DLSProNetInstruction reply) =>
             _replies.Enqueue(Result<DLSProNetInstruction>.Ok(reply));
@@ -50,6 +51,12 @@ public class DlsOptionAccessorTests
         public Task<Result<DLSProNetInstruction>> SendCommandAsync(DLSProNetInstruction request, CancellationToken ct = default)
         {
             Requests.Add(request);
+            return Task.FromResult(_replies.Dequeue());
+        }
+
+        public Task<Result<DLSProNetInstruction>> SendDirectCommandAsync(DLSProNetInstruction request, CancellationToken ct = default)
+        {
+            DirectRequests.Add(request);
             return Task.FromResult(_replies.Dequeue());
         }
 
@@ -142,6 +149,51 @@ public class DlsOptionAccessorTests
         var request = Assert.Single(session.Requests);
         Assert.Equal(ShortLegacySectionCommands.Upload, request.Command);
         Assert.Equal(0x00F1, request.Command);
+    }
+
+    [Fact]
+    public async Task ReadOption_on_the_communicator_uses_a_direct_frame_with_the_archive_command()
+    {
+        // A TL280 communicator option. Its archive carries the networked command codes
+        // (0xE009 read / 0x0020 data response) and is read with a DIRECT frame, NOT the panel relay.
+        // Even though the panel behind the communicator is short-legacy (so the session latched
+        // short-legacy framing), the communicator store must keep its own 0xE009 code and go direct —
+        // the 0xF1 override is a panel-tunnel concern only.
+        const ushort CommunicatorUpload = 0xE009;
+        const ushort CommunicatorDataResponse = (ushort)DLSProNetCommand.DataResponse; // 0x0020
+        var option = Opt(1, 2);
+        var map = new DlsOptionMap
+        {
+            UploadCommand = CommunicatorUpload,
+            DownloadCommand = 0xE00A,
+            DataResponseCommand = CommunicatorDataResponse,
+            IsDefaultCommand = 0,
+            ResetToDefaultCommand = 0,
+            IsDefaultResponseCommand = 0,
+            Options = new[]
+            {
+                new OptionSectionMap
+                {
+                    Option = option,
+                    Sections = new[] { new MappedSection { SectionNumbers = new ushort[] { 0x03DB }, Length = 4 } },
+                },
+            },
+        };
+
+        var session = new FakeSession { UsesShortLegacyFraming = true }; // panel is short-legacy; must not affect the communicator
+        session.EnqueueReply(new DLSProNetInstruction(CommunicatorDataResponse, new byte[] { 0x05, 0x00, 0x04, 0x11 }));
+        var accessor = new DlsOptionAccessor(map, session, DlsOptionTransport.CommunicatorDirect);
+
+        var read = await accessor.ReadOptionAsync(option);
+
+        Assert.True(read.IsSuccess, read.IsFailure ? read.Error!.Value.ToString() : null);
+        Assert.Equal(new byte[] { 0x05, 0x00, 0x04, 0x11 }, read.Value);
+
+        // Direct path, archive command 0xE009 (not the short-legacy 0xF1 override).
+        Assert.Empty(session.Requests);
+        var request = Assert.Single(session.DirectRequests);
+        Assert.Equal(CommunicatorUpload, request.Command);
+        Assert.Equal(new byte[] { 0x00, 0x03, 0xDB }, request.Data.ToArray());
     }
 
     [Fact]

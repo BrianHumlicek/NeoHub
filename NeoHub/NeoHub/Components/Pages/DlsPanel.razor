@@ -81,6 +81,19 @@
                     <MudProgressCircular Indeterminate="true" Size="Size.Small" />
                 }
             </MudStack>
+
+            <MudDivider Class="my-3" />
+
+            <MudStack Row="true" Spacing="4" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
+                <MudText Typo="Typo.body2"><b>Load any archive</b></MudText>
+                <MudAutocomplete T="DlsArchiveEntry" Value="_manualEntry" ValueChanged="OnManualEntryChanged"
+                                 SearchFunc="SearchArchives" ToStringFunc="EntryLabel" Clearable="true"
+                                 Dense="true" Margin="Margin.Dense" Variant="Variant.Outlined" MaxItems="50"
+                                 Placeholder="Search by file name or device type…" Style="min-width:440px;" />
+                <MudText Typo="Typo.caption" Class="mud-text-secondary" Style="max-width:360px;">
+                    Reads over the current connection — e.g. pick the control panel (HS2032) behind this communicator.
+                </MudText>
+            </MudStack>
         </MudPaper>
     }
 
@@ -88,7 +101,13 @@
     {
         <MudPaper Class="pa-3">
             <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2">
-                <MudText Typo="Typo.subtitle1">@_rows.Count options · @_filtered.Count shown</MudText>
+                <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+                    <MudText Typo="Typo.subtitle1">@_rows.Count options · @_filtered.Count shown</MudText>
+                    <MudChip T="string" Size="Size.Small"
+                             Color="@(_transport == DlsOptionTransport.CommunicatorDirect ? Color.Info : Color.Default)">
+                        @(_transport == DlsOptionTransport.CommunicatorDirect ? "direct (communicator)" : "tunnel (panel)")
+                    </MudChip>
+                </MudStack>
                 <MudTextField @bind-Value="_filter" @bind-Value:after="ApplyFilter" Placeholder="Filter options…"
                               Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
                               Margin="Margin.Dense" Variant="Variant.Outlined" Immediate="true" Style="max-width:320px;" />
@@ -146,14 +165,18 @@
     private DeviceHeader? _header;
     private IReadOnlyList<DlsArchiveEntry> _candidates = Array.Empty<DlsArchiveEntry>();
     private DlsArchiveEntry? _entry;
+    private DlsArchiveEntry? _manualEntry;
     private DlsOptionMap? _map;
     private DlsOptionAccessor? _accessor;
+    private DlsOptionTransport _transport;
 
     private List<OptionRow> _rows = new();
     private List<OptionRow> _filtered = new();
     private string _filter = "";
 
     private readonly CancellationTokenSource _cts = new();
+
+    private static readonly TimeSpan OperationTimeout = TimeSpan.FromSeconds(10);
 
     private async Task ConnectAsync()
     {
@@ -204,6 +227,25 @@
         await LoadMapAsync(entry);
     }
 
+    private Task<IEnumerable<DlsArchiveEntry>> SearchArchives(string value, CancellationToken token)
+    {
+        IEnumerable<DlsArchiveEntry> matches = string.IsNullOrWhiteSpace(value)
+            ? ArchiveIndex.Entries
+            : ArchiveIndex.Entries.Where(e => EntryLabel(e).Contains(value, StringComparison.OrdinalIgnoreCase));
+        return Task.FromResult(matches
+            .OrderBy(e => e.DeviceTypeId).ThenBy(e => e.FileName)
+            .Take(100)
+            .AsEnumerable());
+    }
+
+    private async Task OnManualEntryChanged(DlsArchiveEntry? entry)
+    {
+        _manualEntry = entry;
+        if (entry is null) return;
+        _entry = entry;
+        await LoadMapAsync(entry);
+    }
+
     private async Task LoadMapAsync(DlsArchiveEntry entry)
     {
         _mapLoading = true;
@@ -220,7 +262,16 @@
                 return;
             }
 
-            _accessor = _session!.CreateOptionAccessor(_map);
+            // Route by module. The archive that matches the CONNECTED device is that device's own
+            // option store and is read with direct frames; any other archive loaded over this
+            // connection (e.g. the control panel behind a GS/IP communicator) is a child module reached
+            // by relaying through the panel tunnel. For a TL280 this is the difference between the
+            // communicator's own options (direct 0xE009) and the HS panel's options (tunneled 0xF1).
+            _transport = _header is not null && entry.DeviceTypeId == _header.DeviceType
+                ? DlsOptionTransport.CommunicatorDirect
+                : DlsOptionTransport.PanelTunnel;
+
+            _accessor = _session!.CreateOptionAccessor(_map, _transport);
             _rows = _map.Options.Select(o => new OptionRow(o)).ToList();
             ApplyFilter();
         }
@@ -246,9 +297,13 @@
     {
         if (_accessor is null) return;
         row.Busy = true;
+        StateHasChanged();
         try
         {
-            var result = await _accessor.ReadOptionAsync(row.Option, _cts.Token);
+            using var op = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            op.CancelAfter(OperationTimeout);
+
+            var result = await _accessor.ReadOptionAsync(row.Option, op.Token);
             if (result.IsSuccess)
             {
                 row.ValueHex = ToHex(result.Value);
@@ -258,6 +313,18 @@
             {
                 Snackbar.Add($"Read failed: {result.Error!.Value.Message}", Severity.Error);
             }
+        }
+        catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+        {
+            Snackbar.Add($"Read timed out after {OperationTimeout.TotalSeconds:0}s — the panel did not respond.", Severity.Error);
+        }
+        catch (OperationCanceledException)
+        {
+            // Page is being disposed; the circuit is gone — nothing to report.
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Read error: {ex.Message}", Severity.Error);
         }
         finally
         {
@@ -288,9 +355,13 @@
         if (ok != true) return;
 
         row.Busy = true;
+        StateHasChanged();
         try
         {
-            var result = await _accessor.WriteOptionAsync(row.Option, bytes, _cts.Token);
+            using var op = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            op.CancelAfter(OperationTimeout);
+
+            var result = await _accessor.WriteOptionAsync(row.Option, bytes, op.Token);
             if (result.IsSuccess)
             {
                 row.ValueHex = ToHex(bytes);
@@ -301,6 +372,18 @@
                 Snackbar.Add($"Write failed: {result.Error!.Value.Message}", Severity.Error);
             }
         }
+        catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+        {
+            Snackbar.Add($"Write timed out after {OperationTimeout.TotalSeconds:0}s — the panel did not respond.", Severity.Error);
+        }
+        catch (OperationCanceledException)
+        {
+            // Page is being disposed; the circuit is gone — nothing to report.
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Write error: {ex.Message}", Severity.Error);
+        }
         finally
         {
             row.Busy = false;
@@ -310,9 +393,27 @@
     private async Task PingAsync()
     {
         if (_session is null) return;
-        var result = await _session.PingAsync(_cts.Token);
-        Snackbar.Add(result.IsSuccess ? "Panel responded." : $"Ping failed: {result.Error!.Value.Message}",
-            result.IsSuccess ? Severity.Success : Severity.Error);
+        try
+        {
+            using var op = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            op.CancelAfter(OperationTimeout);
+
+            var result = await _session.PingAsync(op.Token);
+            Snackbar.Add(result.IsSuccess ? "Panel responded." : $"Ping failed: {result.Error!.Value.Message}",
+                result.IsSuccess ? Severity.Success : Severity.Error);
+        }
+        catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+        {
+            Snackbar.Add($"Ping timed out after {OperationTimeout.TotalSeconds:0}s — the panel did not respond.", Severity.Error);
+        }
+        catch (OperationCanceledException)
+        {
+            // Page is being disposed.
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Ping error: {ex.Message}", Severity.Error);
+        }
     }
 
     private async Task DisconnectAsync()
@@ -322,6 +423,7 @@
         _header = null;
         _candidates = Array.Empty<DlsArchiveEntry>();
         _entry = null;
+        _manualEntry = null;
         _map = null;
         _accessor = null;
         _rows = new();

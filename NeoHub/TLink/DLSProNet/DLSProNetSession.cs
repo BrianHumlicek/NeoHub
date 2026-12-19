@@ -431,6 +431,45 @@ internal sealed class DLSProNetSession : IDLSProNetSession
         return Result<ReadOnlyMemory<byte>>.Ok(readResult.Value.Payload);
     }
 
+    public async Task<Result<DLSProNetInstruction>> SendDirectCommandAsync(
+        DLSProNetInstruction request, CancellationToken ct = default)
+    {
+        await _exchangeLock.WaitAsync(ct);
+        try
+        {
+            // Direct TLInstructionHelper frame: [length][command][data][checksum], no 0x0007 relay and
+            // no networked/short-legacy envelope. This is how DLS reads/writes the directly-connected
+            // communicator's own option store (e.g. 0xE009/0xE00A), as opposed to tunnelling to the panel.
+            var frame = DlsConsoleFrame.BuildDirect(request.Command, request.Data.Span);
+            _logger.LogDebug(
+                "DLSProNet direct command cmd=0x{Command:X4} payload [{Frame}]",
+                request.Command, BitConverter.ToString(frame));
+
+            var exchange = await exchangeLockedAsync(frame, ct);
+            if (exchange.IsFailure)
+                return Result<DLSProNetInstruction>.Fail(exchange.Error!.Value);
+
+            _logger.LogDebug(
+                "DLSProNet direct reply payload [{Payload}]", BitConverter.ToString(exchange.Value.ToArray()));
+
+            var parsed = DlsConsoleFrame.ParseDirect(exchange.Value.Span);
+            if (parsed.IsFailure)
+                return Result<DLSProNetInstruction>.Fail(parsed.Error!.Value);
+
+            var instruction = new DLSProNetInstruction(parsed.Value.Command, parsed.Value.Data);
+
+            var nack = DLSProNetNack.Check(instruction);
+            if (nack.IsFailure)
+                return Result<DLSProNetInstruction>.Fail(nack.Error!.Value);
+
+            return Result<DLSProNetInstruction>.Ok(instruction);
+        }
+        finally
+        {
+            _exchangeLock.Release();
+        }
+    }
+
     public Task<Result<DLSProNetInstruction>> NopAsync(CancellationToken ct = default)
         => SendCommandAsync(new DLSProNetInstruction(DLSProNetCommand.NOP, ReadOnlyMemory<byte>.Empty), ct);
 

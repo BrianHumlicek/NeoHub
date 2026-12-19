@@ -51,6 +51,18 @@ internal interface IDLSProNetSession : IAsyncDisposable
     /// </summary>
     Task<Result<DLSProNetInstruction>> SendCommandAsync(DLSProNetInstruction request, CancellationToken ct = default);
 
+    /// <summary>
+    /// Send a typed instruction as a <b>direct</b> TLInstructionHelper frame
+    /// (<see cref="DlsConsoleFrame.BuildDirect"/>), decode the direct reply, and surface a NACK as a
+    /// failed <see cref="Result"/>. Unlike <see cref="SendCommandAsync"/>, this does <b>not</b> wrap the
+    /// instruction in the 0x0007 relay that tunnels to the panel, and uses no networked/short-legacy
+    /// envelope (no sequence, no panel byte, no CRC) — just the bare <c>[length][command][data][checksum]</c>
+    /// frame. It is the path for the directly-connected communicator's own option store (commands
+    /// <c>0xE009</c> read / <c>0xE00A</c> write / <c>0x0020</c> data response); panel options tunnel via
+    /// <see cref="SendCommandAsync"/>.
+    /// </summary>
+    Task<Result<DLSProNetInstruction>> SendDirectCommandAsync(DLSProNetInstruction request, CancellationToken ct = default);
+
     /// <summary>Send a NOP heartbeat and return the panel's reply.</summary>
     Task<Result<DLSProNetInstruction>> NopAsync(CancellationToken ct = default);
 }

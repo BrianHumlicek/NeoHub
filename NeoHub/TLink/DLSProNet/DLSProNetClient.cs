@@ -147,10 +147,16 @@ public sealed class DlsPanelSession : IAsyncDisposable
     public bool EncryptionActive => _session.EncryptionActive;
 
     /// <summary>
-    /// Bind a parsed option map to this session for reading and writing option values.
-    /// The same session can back accessors for more than one map.
+    /// Bind a parsed option map to this session for reading and writing option values. The same
+    /// session can back accessors for more than one map — typically one for the panel behind the
+    /// communicator (<see cref="DlsOptionTransport.PanelTunnel"/>, the default) and one for the
+    /// connected communicator's own options (<see cref="DlsOptionTransport.CommunicatorDirect"/>),
+    /// each bound to that module's own archive map. <paramref name="transport"/> selects how the
+    /// option store is reached on the wire.
     /// </summary>
-    public DlsOptionAccessor CreateOptionAccessor(DlsOptionMap map) => new(map, _session);
+    public DlsOptionAccessor CreateOptionAccessor(
+        DlsOptionMap map, DlsOptionTransport transport = DlsOptionTransport.PanelTunnel) =>
+        new(map, _session, transport);
 
     /// <summary>Send a NOP heartbeat; a successful result means the panel answered.</summary>
     public async Task<Result> PingAsync(CancellationToken ct = default)
