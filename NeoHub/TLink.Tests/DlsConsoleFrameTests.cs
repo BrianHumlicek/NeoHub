@@ -14,6 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+using System.Linq;
 using DSC.TLink.DLSProNet;
 using Xunit;
 
@@ -82,6 +83,78 @@ public class DlsConsoleFrameTests
         Assert.Equal(0xE000, parsed.Value.Command);
         Assert.Equal(0xFF, parsed.Value.Flag);
         Assert.Equal(body, parsed.Value.Body);
+    }
+
+    [Fact]
+    public void BuildDirect_matches_the_communicator_firmware_read_request()
+    {
+        // A real TL280 communicator (IP-module) option read, direct TLInstructionHelper frame — no
+        // 0x0007 relay and no 0xFF console flag. Upload command 0xE009 over a section-number range
+        // collection reading section 0x03DB plus section 0x03DE with a count of 2 (i.e. 0x03DE/0x03DF),
+        // exactly as the DLS client coalesces them. Byte-exact against a decrypted DLS session log.
+        var ranges = new SectionNumberIdRangeCollection(new[]
+        {
+            new SectionNumberIdRange { SectionNumbers = new ushort[] { 0x03DB } },
+            new SectionNumberIdRange { SectionNumbers = new ushort[] { 0x03DE }, SectionNumberCount = 2 },
+        });
+
+        var frame = DlsConsoleFrame.BuildDirect(0xE009, ranges.GetByteValue());
+
+        Assert.Equal(
+            new byte[] { 0x00, 0x0B, 0xE0, 0x09, 0x00, 0x03, 0xDB, 0x02, 0x03, 0xDE, 0x02, 0x02, 0xB7 },
+            frame);
+    }
+
+    [Fact]
+    public void ParseDirect_reads_the_communicator_firmware_data_response()
+    {
+        // The panel's reply to the read above: a data response (command 0x0020) carrying three 4-byte
+        // values — the IP module's firmware version words. No flag byte precedes the data. Byte-exact
+        // against the same decrypted DLS session log.
+        var frame = new byte[]
+        {
+            0x00, 0x10, 0x00, 0x20,
+            0x05, 0x00, 0x04, 0x11, 0x05, 0x40, 0x04, 0x02, 0x05, 0x41, 0x04, 0x01,
+            0x00, 0xE0,
+        };
+
+        var parsed = DlsConsoleFrame.ParseDirect(frame);
+
+        Assert.True(parsed.IsSuccess, parsed.IsFailure ? parsed.Error!.Value.ToString() : null);
+        Assert.Equal((ushort)DLSProNetCommand.DataResponse, parsed.Value.Command); // 0x0020
+        Assert.Equal(
+            new byte[] { 0x05, 0x00, 0x04, 0x11, 0x05, 0x40, 0x04, 0x02, 0x05, 0x41, 0x04, 0x01 },
+            parsed.Value.Data);
+
+        // Split into the three 4-byte firmware-version words the request asked for.
+        Assert.Equal(new byte[] { 0x05, 0x00, 0x04, 0x11 }, parsed.Value.Data.Take(4).ToArray());
+        Assert.Equal(new byte[] { 0x05, 0x40, 0x04, 0x02 }, parsed.Value.Data.Skip(4).Take(4).ToArray());
+        Assert.Equal(new byte[] { 0x05, 0x41, 0x04, 0x01 }, parsed.Value.Data.Skip(8).Take(4).ToArray());
+    }
+
+    [Fact]
+    public void BuildDirect_and_ParseDirect_round_trip()
+    {
+        var data = new byte[] { 0x01, 0x02, 0x03, 0x04 };
+        var frame = DlsConsoleFrame.BuildDirect(0x00AB, data);
+
+        var parsed = DlsConsoleFrame.ParseDirect(frame);
+
+        Assert.True(parsed.IsSuccess, parsed.IsFailure ? parsed.Error!.Value.ToString() : null);
+        Assert.Equal(0x00AB, parsed.Value.Command);
+        Assert.Equal(data, parsed.Value.Data);
+    }
+
+    [Fact]
+    public void ParseDirect_rejects_a_corrupt_checksum()
+    {
+        var frame = DlsConsoleFrame.BuildDirect(0xE009, new byte[] { 0x00, 0x03, 0xDB });
+        frame[^1] ^= 0xFF;
+
+        var parsed = DlsConsoleFrame.ParseDirect(frame);
+
+        Assert.True(parsed.IsFailure);
+        Assert.Equal(TLinkErrorCode.PacketParseError, parsed.Error!.Value.Code);
     }
 
     [Fact]

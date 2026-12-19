@@ -102,6 +102,60 @@ internal static class DlsConsoleFrame
     public static byte[] BuildRelay(ReadOnlySpan<byte> instruction) => Build(RelayCommand, instruction);
 
     /// <summary>
+    /// Serialize a <b>direct</b> TLInstructionHelper frame — <c>[length][command][data][checksum]</c>,
+    /// with <b>no</b> console flag byte. This is the framing a communicator (IP-module) option read or
+    /// write uses: a bare instruction sent straight to the directly-connected device, not wrapped in the
+    /// <see cref="RelayCommand"/> (0x0007) relay that tunnels an instruction to the panel behind the
+    /// communicator. The session-control / relay commands (0x5001 / 0xE000 / 0x0007) carry a 0xFF flag
+    /// after the command; a direct <c>E0xx</c> frame does not — confirmed on the wire, where an
+    /// <c>E0-09</c> read's data begins immediately after the command bytes (e.g.
+    /// <c>00-0B-E0-09-00-03-DB-02-03-DE-02-02-B7</c>: the <c>00</c> after <c>E0-09</c> is the first range's
+    /// flags byte, not a protocol flag).
+    /// </summary>
+    public static byte[] BuildDirect(ushort command, ReadOnlySpan<byte> data)
+    {
+        int total = LengthFieldSize + CommandFieldSize + data.Length + ChecksumSize;
+        var buffer = new byte[total];
+
+        ushort bytesToFollow = (ushort)(total - LengthFieldSize);
+        buffer[0] = bytesToFollow.HighByte();
+        buffer[1] = bytesToFollow.LowByte();
+        buffer[2] = command.HighByte();
+        buffer[3] = command.LowByte();
+        data.CopyTo(buffer.AsSpan(LengthFieldSize + CommandFieldSize));
+
+        ushort checksum = Checksum(buffer.AsSpan(0, total - ChecksumSize));
+        buffer[total - ChecksumSize] = checksum.HighByte();
+        buffer[total - 1] = checksum.LowByte();
+        return buffer;
+    }
+
+    /// <summary>
+    /// Parse and validate a <b>direct</b> TLInstructionHelper frame (see <see cref="BuildDirect"/>):
+    /// verifies the declared length and the trailing additive checksum, then returns the command and
+    /// its data. There is no flag byte to return.
+    /// </summary>
+    public static Result<(ushort Command, byte[] Data)> ParseDirect(ReadOnlySpan<byte> frame)
+    {
+        const int minimum = LengthFieldSize + CommandFieldSize + ChecksumSize;
+        if (frame.Length < minimum)
+            return FailDirect($"Direct frame too short: {frame.Length} bytes");
+
+        ushort declaredLength = MakeWord(frame[0], frame[1]);
+        if (declaredLength != frame.Length - LengthFieldSize)
+            return FailDirect($"Direct length mismatch: header declares {declaredLength}, actual {frame.Length - LengthFieldSize}");
+
+        ushort expected = Checksum(frame[..^ChecksumSize]);
+        ushort actual = MakeWord(frame[^ChecksumSize], frame[^1]);
+        if (expected != actual)
+            return FailDirect($"Direct checksum mismatch: expected 0x{expected:X4}, got 0x{actual:X4}");
+
+        ushort command = MakeWord(frame[2], frame[3]);
+        var data = frame[(LengthFieldSize + CommandFieldSize)..^ChecksumSize].ToArray();
+        return Result<(ushort, byte[])>.Ok((command, data));
+    }
+
+    /// <summary>
     /// Parse and validate a console frame: verifies the declared length and the trailing
     /// additive checksum, then returns the command, flag and body.
     /// </summary>
@@ -152,6 +206,9 @@ internal static class DlsConsoleFrame
 
     private static Result<(ushort Command, byte Flag, byte[] Body)> Fail(string message) =>
         Result<(ushort, byte, byte[])>.Fail(TLinkErrorCode.PacketParseError, message);
+
+    private static Result<(ushort Command, byte[] Data)> FailDirect(string message) =>
+        Result<(ushort, byte[])>.Fail(TLinkErrorCode.PacketParseError, message);
 
     private static ushort MakeWord(byte hi, byte lo) => (ushort)(hi << 8 | lo);
 }

@@ -17,6 +17,30 @@
 namespace DSC.TLink.DLSProNet;
 
 /// <summary>
+/// How a device's option store is reached over a DLSProNet session. A connection to a GS/IP
+/// communicator (e.g. a TL280) is really a connection to two option stores:
+/// <list type="bullet">
+/// <item><description><see cref="PanelTunnel"/> — the control panel behind the communicator (e.g. an
+/// HS2032). Its options are reached by relaying a section-number instruction through the 0x0007
+/// GS tunnel to the panel (and, on a short-legacy panel, with the fixed 0xF1/0xF2 command codes).
+/// This is the default.</description></item>
+/// <item><description><see cref="CommunicatorDirect"/> — the directly-connected communicator / IP
+/// module's <i>own</i> options (DLS AccessCode, IP-module firmware, real-time-notification, …). These
+/// are read/written with a <b>direct</b> TLInstructionHelper frame to the communicator (commands
+/// <c>0xE009</c>/<c>0xE00A</c>, data response <c>0x0020</c>), <b>not</b> the panel tunnel. Tunnelling a
+/// communicator option to the panel makes the panel NACK it (error 0x02).</description></item>
+/// </list>
+/// </summary>
+public enum DlsOptionTransport
+{
+    /// <summary>Relay the instruction to the panel behind the communicator (the default).</summary>
+    PanelTunnel = 0,
+
+    /// <summary>Send a direct frame to the connected communicator's own option store.</summary>
+    CommunicatorDirect = 1,
+}
+
+/// <summary>
 /// Reads and writes a device's option values by <see cref="OptionId"/>, joining the parsed
 /// section-number option map (<see cref="DlsOptionMap"/>) to the section-number read/write
 /// instruction layer (<see cref="SectionNumberReadWrite"/>) over a session. This is the
@@ -29,32 +53,40 @@ public sealed class DlsOptionAccessor
 {
     private readonly DlsOptionMap _map;
     private readonly IDLSProNetSession _session;
+    private readonly DlsOptionTransport _transport;
     private readonly SectionNumberReadWrite _readWrite;
     private readonly Dictionary<OptionId, OptionSectionMap> _byOption;
 
-    internal DlsOptionAccessor(DlsOptionMap map, IDLSProNetSession session)
+    internal DlsOptionAccessor(
+        DlsOptionMap map, IDLSProNetSession session, DlsOptionTransport transport = DlsOptionTransport.PanelTunnel)
     {
         _map = map ?? throw new ArgumentNullException(nameof(map));
         _session = session ?? throw new ArgumentNullException(nameof(session));
-        _readWrite = new SectionNumberReadWrite(session);
+        _transport = transport;
+        _readWrite = new SectionNumberReadWrite(session, transport);
 
         _byOption = new Dictionary<OptionId, OptionSectionMap>(map.Options.Count);
         foreach (var option in map.Options)
             _byOption[option.Option] = option;
     }
 
-    // On a short-legacy device the section-number command codes are fixed (0xF1/0xF2/…), not the
-    // networked codes a version>=7 archive carries for the GS path; using the archive's codes there
-    // makes the panel NACK the read (it was sent command 0x09, the low byte of the networked 0xE009,
-    // instead of 0xF1). On a networked device the archive's codes are the right ones.
+    // The fixed short-legacy section command codes (0xF1/0xF2/…) apply only when relaying to a
+    // short-legacy panel: a version>=7 archive stores the networked (GS) codes, and sending those
+    // through the tunnel makes the panel NACK (it was sent command 0x09, the low byte of 0xE009,
+    // instead of 0xF1). The directly-connected communicator store is the opposite case — its own
+    // archive codes (0xE009/0xE00A/0x0020) are exactly what its direct frames must carry, so the
+    // override must never apply there.
+    private bool UseShortLegacyCommands =>
+        _transport == DlsOptionTransport.PanelTunnel && _session.UsesShortLegacyFraming;
+
     private ushort UploadCommand =>
-        _session.UsesShortLegacyFraming ? ShortLegacySectionCommands.Upload : _map.UploadCommand;
+        UseShortLegacyCommands ? ShortLegacySectionCommands.Upload : _map.UploadCommand;
 
     private ushort DownloadCommand =>
-        _session.UsesShortLegacyFraming ? ShortLegacySectionCommands.Download : _map.DownloadCommand;
+        UseShortLegacyCommands ? ShortLegacySectionCommands.Download : _map.DownloadCommand;
 
     private ushort DataResponseCommand =>
-        _session.UsesShortLegacyFraming ? ShortLegacySectionCommands.DataResponse : _map.DataResponseCommand;
+        UseShortLegacyCommands ? ShortLegacySectionCommands.DataResponse : _map.DataResponseCommand;
 
     /// <summary>Find an option's section mapping, if the device map defines it.</summary>
     public bool TryGetOption(OptionId option, out OptionSectionMap sectionMap) =>

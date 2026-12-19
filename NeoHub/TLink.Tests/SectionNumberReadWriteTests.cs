@@ -40,7 +40,11 @@ public class SectionNumberReadWriteTests
     {
         private readonly Queue<Result<DLSProNetInstruction>> _replies = new();
 
+        /// <summary>Requests sent through the relayed (panel-tunnel) path.</summary>
         public List<DLSProNetInstruction> Requests { get; } = new();
+
+        /// <summary>Requests sent through the direct (communicator) path.</summary>
+        public List<DLSProNetInstruction> DirectRequests { get; } = new();
 
         public void EnqueueReply(DLSProNetInstruction reply) =>
             _replies.Enqueue(Result<DLSProNetInstruction>.Ok(reply));
@@ -52,6 +56,12 @@ public class SectionNumberReadWriteTests
         public Task<Result<DLSProNetInstruction>> SendCommandAsync(DLSProNetInstruction request, CancellationToken ct = default)
         {
             Requests.Add(request);
+            return Task.FromResult(_replies.Dequeue());
+        }
+
+        public Task<Result<DLSProNetInstruction>> SendDirectCommandAsync(DLSProNetInstruction request, CancellationToken ct = default)
+        {
+            DirectRequests.Add(request);
             return Task.FromResult(_replies.Dequeue());
         }
 
@@ -86,6 +96,39 @@ public class SectionNumberReadWriteTests
         var request = Assert.Single(session.Requests);
         Assert.Equal(UploadCommand, request.Command);
         Assert.Equal(new byte[] { 0x00, 0x13, 0x20, 0x01, 0x01, 0x00, 0x02 }, request.Data.ToArray());
+    }
+
+    [Fact]
+    public async Task Direct_read_uses_the_communicator_path_not_the_relay()
+    {
+        // A communicator (IP-module) option read: the request goes out as a DIRECT frame (not the
+        // 0x0007 relay), with the communicator's own command code 0xE009 and a 0x0020 data response.
+        // The two 4-byte values here are the IP module's firmware-version words (generic DSC firmware
+        // identifiers), modelling the real E0-09 firmware read from a decrypted DLS session.
+        const ushort CommunicatorUpload = 0xE009;
+        var session = new FakeSession();
+        session.EnqueueReply(new DLSProNetInstruction(
+            DataResponse, new byte[] { 0x05, 0x00, 0x04, 0x11, 0x05, 0x40, 0x04, 0x02 }));
+        var rw = new SectionNumberReadWrite(session, DlsOptionTransport.CommunicatorDirect);
+
+        var items = new[]
+        {
+            new SectionNumberReadItem { Range = new SectionNumberIdRange { SectionNumbers = new ushort[] { 0x03DB } }, Length = 4 },
+            new SectionNumberReadItem { Range = new SectionNumberIdRange { SectionNumbers = new ushort[] { 0x03DE } }, Length = 4 },
+        };
+
+        var read = await rw.ReadAsync(CommunicatorUpload, DataResponse, items);
+
+        Assert.True(read.IsSuccess, read.IsFailure ? read.Error!.Value.ToString() : null);
+        Assert.Equal(new byte[] { 0x05, 0x00, 0x04, 0x11 }, read.Value[0]);
+        Assert.Equal(new byte[] { 0x05, 0x40, 0x04, 0x02 }, read.Value[1]);
+
+        // It went through the DIRECT path, not the relayed one, carrying the communicator command code.
+        Assert.Empty(session.Requests);
+        var request = Assert.Single(session.DirectRequests);
+        Assert.Equal(CommunicatorUpload, request.Command);
+        // Two single-section ranges concatenated: 00 03 DB | 00 03 DE.
+        Assert.Equal(new byte[] { 0x00, 0x03, 0xDB, 0x00, 0x03, 0xDE }, request.Data.ToArray());
     }
 
     [Fact]

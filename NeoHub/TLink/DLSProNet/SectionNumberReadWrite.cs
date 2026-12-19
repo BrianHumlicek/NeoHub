@@ -61,9 +61,22 @@ internal sealed class SectionNumberReadWrite
     private const byte MaskIsUsed = (byte)SectionNumberIdRangeFlags.MaskIsUsed;
 
     private readonly IDLSProNetSession _session;
+    private readonly DlsOptionTransport _transport;
 
-    public SectionNumberReadWrite(IDLSProNetSession session) =>
+    public SectionNumberReadWrite(
+        IDLSProNetSession session, DlsOptionTransport transport = DlsOptionTransport.PanelTunnel)
+    {
         _session = session ?? throw new ArgumentNullException(nameof(session));
+        _transport = transport;
+    }
+
+    // Route the instruction by store: a communicator's own options go out as a direct frame, panel
+    // options are relayed through the 0x0007 tunnel. The two share the same request/response grammar;
+    // only the transport framing differs.
+    private Task<Result<DLSProNetInstruction>> SendAsync(DLSProNetInstruction request, CancellationToken ct) =>
+        _transport == DlsOptionTransport.CommunicatorDirect
+            ? _session.SendDirectCommandAsync(request, ct)
+            : _session.SendCommandAsync(request, ct);
 
     /// <summary>
     /// Read the given sections. <paramref name="uploadCommand"/> and
@@ -92,7 +105,7 @@ internal sealed class SectionNumberReadWrite
         }
 
         var collection = new SectionNumberIdRangeCollection(ranges);
-        var response = await _session.SendCommandAsync(
+        var response = await SendAsync(
             new DLSProNetInstruction(uploadCommand, collection.GetByteValue()), ct);
         if (response.IsFailure)
             return Result<IReadOnlyList<byte[]>>.Fail(response.Error!.Value);
@@ -135,7 +148,7 @@ internal sealed class SectionNumberReadWrite
 
         byte[] payload = BuildWriteBuffer(items);
 
-        var response = await _session.SendCommandAsync(
+        var response = await SendAsync(
             new DLSProNetInstruction(downloadCommand, payload), ct);
         if (response.IsFailure)
             return Result.Fail(response.Error!.Value);
