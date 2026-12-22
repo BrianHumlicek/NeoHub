@@ -411,8 +411,30 @@ Two parts of the archive matter:
   section number(s), length and mask — the read/write placement
   ([`DlsOptionMap`](../NeoHub/TLink/DLSProNet/DlsOptionMap.cs)).
 * The **option graph** in the `.com.vin` itself gives, per option, its **data type** (bool /
-  unsigned number / selection / string / binary / date-time / function)
+  unsigned number / selection / string / binary / date-time / function) and, for a string option,
+  its **value encoding**
   ([`DlsDeviceOptions`](../NeoHub/TLink/DLSProNet/DlsDeviceOptions.cs)).
+
+  Each string (`DeviceStringOption`) record ends with an **encoding** block — an optimized code then
+  any encoding-specific payload — that says how its fixed-length value field is read as text. This is
+  now **parsed and kept** (`DlsStringEncoding` / `DlsStringCodec`), not skipped, so the Installer
+  Console decodes string, phone, IP and version values instead of showing a padded hex run. The code →
+  kind map:
+
+  | code | kind | payload kept |
+  |------|------|--------------|
+  | 9000 | BCD | — (two nibble digits/byte, `0xF` = pad) |
+  | 9001 | DSC-special | `List<byte>` + `char[]` byte→char table |
+  | 9002 | IPv4 | — (4 bytes → dotted quad) |
+  | 9003 | mixed | segment list (written in the `ObjectArray`/NRBF form, so advanced past — kind kept, segments not materialized) |
+  | 9004 | number | number type + style + format (decoded via `DlsValueCodec`) |
+  | 9005 | lookup-number | number encoding + `Dictionary<int,string>` value→label |
+  | 9006 | DSC-unicode | — (best-effort wide-char decode) |
+  | 9007 / 9008 / 9009 | firmware-hex / firmware-BCD / hardware-BCD | — (version string) |
+  | *other* | code page | — (the code is the .NET code-page number) |
+
+  The byte traversal is byte-for-byte the former skip (keeping the values does not move the read
+  position), so the catalog-validation above still holds.
 
 Both store the option's identity as the **same `OptionID`** (a flags byte — `0x01` categoryIndex,
 `0x04` typeIndex, `0x10` type2Id+type2Index, `0x40` partitionIndex — then the present fields as
@@ -422,13 +444,13 @@ give each mapped section both its wire placement and its type. One `ReadOptionId
 
 Reading the option graph means continuing past the settings dictionary (where `DlsDeviceReader` stops)
 through template/index tables into the DeviceOption list; a `DeviceOptionType` byte tags each
-record's subtype, and only the `OptionID` + type are kept (value fields are advanced past). A few
-record subtypes carry awkward payloads the reader must step over without materializing: an
-optimized `DateTime`, a `Dictionary<int,string>` lookup table, and — for a string option whose
-`MixedEncoding` setting list was written in the serializer's `ObjectArray` form — a
-**BinaryFormatter / MS-NRBF** blob (read-only, no type is loaded and no code runs; see
-`SkipBinaryFormatterObject`). This reader is validated to parse every `.com.vin` in the DLS 1.71
-catalog to the end of its option list.
+record's subtype, and the `OptionID` + type are kept, plus a string option's encoding (above); other
+value fields are advanced past. A few record subtypes carry awkward payloads: an optimized `DateTime`
+and — for a string option's `MixedEncoding` setting list, written in the serializer's `ObjectArray`
+form — a **BinaryFormatter / MS-NRBF** blob (read-only, no type is loaded and no code runs; see
+`SkipBinaryFormatterObject`), which the reader advances over. The lookup-number `Dictionary<int,string>`
+and DSC-special `char[]` tables, by contrast, are now materialized into the captured encoding. This
+reader is validated to parse every `.com.vin` in the DLS 1.71 catalog to the end of its option list.
 
 **Labels and selection-choice names are a separate, proprietary layer** (option → display name,
 selection value → choice name, grouping) that lives in the DLS client's **SQLite database**, not in

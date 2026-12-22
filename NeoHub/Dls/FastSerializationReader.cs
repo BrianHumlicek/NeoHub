@@ -482,6 +482,52 @@ internal sealed class FastSerializationReader : BinaryReader
         }
     }
 
+    /// <summary>
+    /// Read a char array, materializing its chars. Consumes exactly the same bytes as
+    /// <see cref="SkipCharArray"/> (optimized elements are the same varint a skip would drop), so the
+    /// stream position is identical whether the caller keeps the chars or not.
+    /// </summary>
+    internal char[] ReadCharArray()
+    {
+        var code = ReadTypeCode();
+        if (code is SerializedType.NullType or SerializedType.EmptyTypedArrayType)
+            return Array.Empty<char>();
+        BitArray? flags = ReadTypedArrayOptimizeFlags(code);
+        int count = ReadOptimizedInt32();
+        var array = new char[count];
+        for (int i = 0; i < count; i++)
+            array[i] = IsOptimized(flags, i) ? (char)ReadOptimizedUInt16() : ReadChar();
+        return array;
+    }
+
+    /// <summary>
+    /// Read a <c>Dictionary&lt;int,string&gt;</c> (key int-array then value string-array), materializing
+    /// the pairs. Dispatches through the same typed-array readers as <see cref="SkipDictionaryIntString"/>,
+    /// so it consumes the same bytes. Null values are dropped from the result.
+    /// </summary>
+    internal Dictionary<int, string> ReadDictionaryIntString()
+    {
+        var keyCode = ReadTypeCode();
+        int[] keys = keyCode switch
+        {
+            SerializedType.NullType or SerializedType.EmptyTypedArrayType or SerializedType.EmptyObjectArrayType
+                => Array.Empty<int>(),
+            SerializedType.Int32ArrayType => ReadInt32Array() ?? Array.Empty<int>(),
+            SerializedType.UInt16ArrayType => Array.ConvertAll(ReadUInt16Array() ?? Array.Empty<ushort>(), x => (int)x),
+            SerializedType.Int16ArrayType => Array.ConvertAll(ReadInt16Array() ?? Array.Empty<short>(), x => (int)x),
+            SerializedType.ByteArrayType => Array.ConvertAll(ReadRawByteArray(), x => (int)x),
+            _ => throw new NotSupportedException($"Unsupported dictionary key-array tag {keyCode}."),
+        };
+        var values = ReadTaggedStringArray();
+        var dict = new Dictionary<int, string>(keys.Length);
+        for (int i = 0; i < keys.Length; i++)
+        {
+            var v = i < values.Length ? values[i] : null;
+            if (v is not null) dict[keys[i]] = v;
+        }
+        return dict;
+    }
+
     /// <summary>Advance past a <c>Dictionary&lt;int,string&gt;</c> (key int-array then value string-array).</summary>
     internal void SkipDictionaryIntString()
     {

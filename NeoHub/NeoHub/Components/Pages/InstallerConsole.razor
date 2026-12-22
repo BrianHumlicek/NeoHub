@@ -1,4 +1,5 @@
 @page "/installer-console"
+@layout Layout.InstallerConsoleLayout
 @using System.Net
 @using DSC.TLink
 @using DSC.TLink.DLSProNet
@@ -82,6 +83,10 @@
                 </MudText>
             }
         </MudStack>
+        <MudText Typo="Typo.caption" Class="mt-2 mud-text-secondary">
+            String values (labels, phone numbers, IP addresses) decode from data captured at import time.
+            If they still read as raw hex, re-import from DLS to refresh the store.
+        </MudText>
         @if (!Importer.CanImport && !Snapshots.HasData)
         {
             <MudText Typo="Typo.caption" Class="mt-2 mud-text-secondary">
@@ -205,7 +210,7 @@
                                 @if (context.Item.CanTypeValue && context.Item.UseTypedInput)
                                 {
                                     <MudTextField T="string" @bind-Value="context.Item.EditValue" Margin="Margin.Dense"
-                                                  Variant="Variant.Outlined" Placeholder="number"
+                                                  Variant="Variant.Outlined" Placeholder="@(context.Item.IsTextTypeable ? "text" : "number")"
                                                   Style="min-width:120px;" />
                                 }
                                 else
@@ -476,7 +481,7 @@
                 row.ValueBytes = result.Value;
                 row.ValueHex = ToHex(result.Value);
                 if (string.IsNullOrEmpty(row.EditHex)) row.EditHex = row.ValueHex;
-                if (string.IsNullOrEmpty(row.EditValue) && row.Decoded is { } d) row.EditValue = d;
+                if (string.IsNullOrEmpty(row.EditValue) && (row.Decoded ?? row.DecodedText) is { } d) row.EditValue = d;
             }
             else
             {
@@ -506,7 +511,7 @@
         if (_accessor is null) return;
 
         byte[]? bytes;
-        if (row.CanTypeValue && row.UseTypedInput)
+        if (row.CanTypeValue && row.UseTypedInput && row.IsNumericTypeable)
         {
             if (!long.TryParse(row.EditValue?.Trim(), out var value))
             {
@@ -517,6 +522,21 @@
             if (bytes is null)
             {
                 Snackbar.Add("Value does not fit this option's type.", Severity.Error);
+                return;
+            }
+        }
+        else if (row.CanTypeValue && row.UseTypedInput && row.IsTextTypeable)
+        {
+            bytes = DlsStringCodec.Encode(row.EditValue ?? "", row.Encoding!);
+            if (bytes is null)
+            {
+                Snackbar.Add("That text can't be encoded for this option; use the hex field.", Severity.Error);
+                return;
+            }
+            bytes = PadToSectionLength(bytes, row.Length, row.Encoding!);
+            if (bytes is null)
+            {
+                Snackbar.Add($"Value is too long for this option (max {row.Length} byte(s)).", Severity.Error);
                 return;
             }
         }
@@ -638,6 +658,23 @@
     private static string ToHex(byte[] bytes) =>
         bytes.Length == 0 ? "" : string.Join(" ", bytes.Select(b => b.ToString("X2")));
 
+    // Pad an encoded text value out to the section's fixed field length (right-pad: space for a code
+    // page, 0xFF for BCD), or null when it is already too long. IPv4 is 4 bytes and needs no padding.
+    private static byte[]? PadToSectionLength(byte[] bytes, int length, DlsStringEncoding enc)
+    {
+        if (bytes.Length > length) return null;
+        if (bytes.Length == length) return bytes;
+        byte pad = enc.Kind switch
+        {
+            DlsEncodingKind.Bcd or DlsEncodingKind.FirmwareBcd or DlsEncodingKind.HardwareBcd => 0xFF,
+            _ => 0x20,
+        };
+        var field = new byte[length];
+        Array.Copy(bytes, field, bytes.Length);
+        for (int i = bytes.Length; i < length; i++) field[i] = pad;
+        return field;
+    }
+
     private static byte[]? FromHex(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
@@ -665,6 +702,7 @@
             Sections = string.Join("  ", option.Sections.Select(DescribeSection));
             DataType = typed?.DataType;
             NumberType = typed?.NumberType;
+            Encoding = typed?.Encoding;
             UseTypedInput = CanTypeValue;
         }
 
@@ -676,6 +714,9 @@
         public DlsOptionDataType? DataType { get; }
         public DlsNumberType? NumberType { get; }
 
+        /// <summary>For a string option, how its value field is encoded; else null.</summary>
+        public DlsStringEncoding? Encoding { get; }
+
         /// <summary>The DSC install's named choices for a selection option (value → name), when available; else null.</summary>
         public IReadOnlyList<DlsSelectionChoice>? SelectionChoices { get; set; }
 
@@ -686,15 +727,22 @@
         public bool Busy { get; set; }
 
         /// <summary>
-        /// Whether a value can be entered as a number (and encoded by its NumberType) rather than raw hex:
-        /// a numeric/selection option whose codec width matches the mapped section length.
+        /// A numeric/selection option whose NumberType codec width matches the mapped section length:
+        /// its value can be entered as a number and encoded by that codec.
         /// </summary>
-        public bool CanTypeValue =>
+        public bool IsNumericTypeable =>
             NumberType is { } nt
             && DataType is DlsOptionDataType.UInt or DlsOptionDataType.Selection or DlsOptionDataType.Function
             && DlsValueCodec.ByteSize(nt) == Length;
 
-        /// <summary>When CanTypeValue, whether the write field takes a typed number (else raw hex).</summary>
+        /// <summary>A string option whose encoding round-trips, so its value can be entered as text.</summary>
+        public bool IsTextTypeable =>
+            DataType is DlsOptionDataType.Ascii && DlsStringCodec.CanEncode(Encoding);
+
+        /// <summary>Whether a value can be entered typed (number or text) rather than as raw hex.</summary>
+        public bool CanTypeValue => IsNumericTypeable || IsTextTypeable;
+
+        /// <summary>When CanTypeValue, whether the write field takes a typed value (else raw hex).</summary>
         public bool UseTypedInput { get; set; }
 
         /// <summary>The last read value decoded per its NumberType, for numeric/selection options; else null.</summary>
@@ -709,22 +757,44 @@
             }
         }
 
+        /// <summary>The last read value decoded as text via its string encoding, for Ascii options; else null.</summary>
+        public string? DecodedText
+        {
+            get
+            {
+                if (ValueBytes is null || DataType is not DlsOptionDataType.Ascii || Encoding is not { } enc)
+                    return null;
+                return DlsStringCodec.TryDecode(ValueBytes, enc, out var text) ? text : null;
+            }
+        }
+
         /// <summary>
-        /// The decoded value for display: the DSC choice name for a selection value when the label
-        /// source resolved one (shown with the raw value), otherwise the plain decoded number.
+        /// The decoded value for display beside the raw hex: a selection choice name (with its raw value)
+        /// when the label source resolved one, else the decoded number; decoded text for a string option;
+        /// enabled/disabled for a bool. Null (hex only) for anything not decodable.
         /// </summary>
         public string? DecodedDisplay
         {
             get
             {
                 var decoded = Decoded;
-                if (decoded is null) return null;
-                if (SelectionChoices is { Count: > 0 } choices && long.TryParse(decoded, out var v))
+                if (decoded is not null)
                 {
-                    var match = choices.FirstOrDefault(c => c.Value == v);
-                    if (match is not null) return $"{match.Label} ({v})";
+                    if (SelectionChoices is { Count: > 0 } choices && long.TryParse(decoded, out var v))
+                    {
+                        var match = choices.FirstOrDefault(c => c.Value == v);
+                        if (match is not null) return $"{match.Label} ({v})";
+                    }
+                    return decoded;
                 }
-                return decoded;
+
+                if (DecodedText is { } text)
+                    return text.Length == 0 ? "(empty)" : $"\u201c{text}\u201d";
+
+                if (DataType is DlsOptionDataType.Bool && ValueBytes is { Length: > 0 } bytes)
+                    return bytes.Any(b => b != 0) ? "enabled" : "disabled";
+
+                return null;
             }
         }
 
@@ -744,10 +814,13 @@
             return sb.ToString();
         }
 
+        // DSC program-section numbers, as DLS shows them: the stored ushort is the decimal section
+        // number. Index/module/virtual stay as de-emphasised annotations, shown only when non-default.
         private static string DescribeSection(MappedSection s)
         {
-            var nums = string.Join(",", s.SectionNumbers.Select(n => "0x" + n.ToString("X4")));
-            var tag = $"[{nums} i{s.Index}";
+            var nums = string.Join(",", s.SectionNumbers.Select(n => n.ToString()));
+            var tag = $"[{nums}";
+            if (s.Index != 0) tag += $" i{s.Index}";
             if (s.ModuleNumber != 0) tag += $" m{s.ModuleNumber}";
             if (s.Virtual) tag += " v";
             return tag + "]";

@@ -164,8 +164,8 @@ internal static class DlsDeviceOptionsReader
                 reader.ReadOptimizedUInt16();           // byte-array size
                 reader.ReadString();                    // pad character
                 reader.ReadBoolean();                   // pad left
-                SkipEncoding(reader);
-                return Option(id, DlsOptionDataType.Ascii);
+                var encoding = ReadEncoding(reader);
+                return Option(id, DlsOptionDataType.Ascii, encoding: encoding);
             }
 
             case DeviceOptionType.DeviceBinaryOption:
@@ -243,54 +243,83 @@ internal static class DlsDeviceOptionsReader
         return id;
     }
 
-    // Encoding (DeviceStringOption): an optimized code then any encoding-specific payload. Only
-    // advances — the option type is already known to be a string.
-    private static void SkipEncoding(FastSerializationReader reader)
+    // Encoding (DeviceStringOption): an optimized code then any encoding-specific payload. The code
+    // (9000..9009, or any other value = a plain code page) selects the kind; the payload's values are
+    // KEPT (a number codec, a lookup table, a byte→char table) so the UI can decode the string, instead
+    // of being advanced past. Byte traversal is identical to the former skip, so the catalog-validated
+    // read position does not move. The option type is already known to be a string.
+    private static DlsStringEncoding ReadEncoding(FastSerializationReader reader)
     {
         int code = reader.ReadOptimizedInt32();
         switch (code)
         {
-            case 9000: // BCD
-            case 9002: // IPv4
-            case 9006: // DSC Unicode
-            case 9007: // Hex firmware version
-            case 9008: // BCD firmware version
-            case 9009: // BCD hardware platform
-                break;
+            case 9000: return new() { Kind = DlsEncodingKind.Bcd };
+            case 9002: return new() { Kind = DlsEncodingKind.IPv4 };
+            case 9006: return new() { Kind = DlsEncodingKind.DscUnicode };
+            case 9007: return new() { Kind = DlsEncodingKind.FirmwareHex };
+            case 9008: return new() { Kind = DlsEncodingKind.FirmwareBcd };
+            case 9009: return new() { Kind = DlsEncodingKind.HardwareBcd };
+
             case 9004: // NumberEncoding
-                SkipNumberEncoding(reader);
-                break;
+                return ReadNumberEncoding(reader, DlsEncodingKind.Number);
+
             case 9005: // LookupNumberEncoding : NumberEncoding + Dictionary<int,string>
-                SkipNumberEncoding(reader);
-                reader.SkipDictionaryIntString();
-                break;
+            {
+                var number = ReadNumberEncoding(reader, DlsEncodingKind.LookupNumber);
+                var lookup = reader.ReadDictionaryIntString();
+                return number with { Lookup = lookup };
+            }
+
             case 9001: // DSCSpecialEncoding: ReadList<byte> + ReadList<char>
-                reader.ReadList<byte>();
-                reader.SkipCharArray();
-                break;
-            case 9003: // MixedEncoding: ReadList<MixedEncodingSetting>
-                reader.SkipOwnedList(SkipMixedEncodingSetting);
-                break;
+            {
+                var specialBytes = reader.ReadList<byte>() ?? new List<byte>();
+                var specialChars = reader.ReadCharArray();
+                return new()
+                {
+                    Kind = DlsEncodingKind.DscSpecial,
+                    SpecialBytes = specialBytes,
+                    SpecialChars = specialChars,
+                };
+            }
+
+            case 9003: // MixedEncoding: ReadList<MixedEncodingSetting>. The list is written in the
+                       // serializer's ObjectArray / BinaryFormatter form, which the reader only advances
+                       // past (no NRBF parse), so the segments are not materialized here — the kind is
+                       // captured and the value falls back to raw hex (materializing is a follow-up).
+                reader.SkipOwnedList(AdvanceMixedEncodingSetting);
+                return new() { Kind = DlsEncodingKind.Mixed };
+
             default:
                 // Any other code is a plain code page (Encoding.GetEncoding): no extra payload.
-                break;
+                return DlsStringEncoding.ForCodePage(code);
         }
     }
 
-    private static void SkipNumberEncoding(FastSerializationReader reader)
+    private static DlsStringEncoding ReadNumberEncoding(FastSerializationReader reader, DlsEncodingKind kind)
     {
-        reader.ReadByte();            // number type
-        reader.ReadOptimizedInt32();  // number style
-        reader.ReadString();          // number format
+        var numberType = (DlsNumberType)reader.ReadByte(); // number type
+        int numberStyle = reader.ReadOptimizedInt32();     // number style
+        string? numberFormat = reader.ReadString();        // number format
+        return new()
+        {
+            Kind = kind,
+            NumberType = numberType,
+            NumberStyle = numberStyle,
+            NumberFormat = numberFormat,
+        };
     }
 
-    private static void SkipMixedEncodingSetting(FastSerializationReader reader)
+    // One MixedEncoding segment: a byte count, a char count, then a nested encoding. We materialize the
+    // nested encoding via ReadEncoding and discard it (the segment list itself is not kept — see 9003),
+    // which consumes exactly the bytes the former SkipMixedEncodingSetting did.
+    private static void AdvanceMixedEncodingSetting(FastSerializationReader reader)
     {
         reader.ReadByte();            // byte count
         reader.ReadOptimizedInt32();  // char count
-        SkipEncoding(reader);         // nested encoding
+        ReadEncoding(reader);         // nested encoding (read then discarded; same byte traversal)
     }
 
-    private static DlsOption Option(OptionId id, DlsOptionDataType type, DlsNumberType? numberType = null) =>
-        new() { Option = id, DataType = type, NumberType = numberType };
+    private static DlsOption Option(
+        OptionId id, DlsOptionDataType type, DlsNumberType? numberType = null, DlsStringEncoding? encoding = null) =>
+        new() { Option = id, DataType = type, NumberType = numberType, Encoding = encoding };
 }

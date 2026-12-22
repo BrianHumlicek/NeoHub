@@ -83,12 +83,7 @@ public sealed class DlsSnapshotImporter : IDlsImporter
                     Commands = SnapshotMapping.ToCommands(map),
                     Map = SnapshotMapping.ToMapOptions(map),
                     Graph = (graph?.Options ?? Array.Empty<DlsOption>())
-                        .Select(o => new SnapshotOption
-                        {
-                            Option = SnapshotMapping.ToDto(o.Option),
-                            DataType = o.DataType,
-                            NumberType = o.NumberType,
-                        })
+                        .Select(SnapshotMapping.ToDto)
                         .ToList(),
                     Choices = choices,
                 };

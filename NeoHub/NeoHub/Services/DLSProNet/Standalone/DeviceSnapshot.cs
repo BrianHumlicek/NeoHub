@@ -28,7 +28,9 @@ namespace NeoHub.Services.DLSProNet.Standalone;
 internal sealed class SnapshotIndex
 {
     /// <summary>The current on-disk layout version. Readers accept only this; a re-import rewrites.</summary>
-    public const int CurrentSchemaVersion = 2;
+    // v3: each string option now carries its value encoding (SnapshotOption.Encoding) so the Installer
+    // Console can decode string/phone/IP/… values; a v2 store must be re-imported to populate it.
+    public const int CurrentSchemaVersion = 3;
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public List<DeviceEntry> Devices { get; set; } = new();
@@ -94,6 +96,31 @@ internal sealed class SnapshotOption
     public SnapshotOptionId Option { get; set; } = new();
     public DlsOptionDataType DataType { get; set; }
     public DlsNumberType? NumberType { get; set; }
+
+    /// <summary>For a string option, its value encoding; null for other types (and for pre-v3 blobs).</summary>
+    public SnapshotStringEncoding? Encoding { get; set; }
+}
+
+/// <summary>Serializable mirror of <see cref="DlsStringEncoding"/> (only the populated fields persist).</summary>
+internal sealed class SnapshotStringEncoding
+{
+    public DlsEncodingKind Kind { get; set; }
+    public int? CodePage { get; set; }
+    public DlsNumberType? NumberType { get; set; }
+    public int? NumberStyle { get; set; }
+    public string? NumberFormat { get; set; }
+    public Dictionary<int, string>? Lookup { get; set; }
+    public List<byte>? SpecialBytes { get; set; }
+    public List<char>? SpecialChars { get; set; }
+    public List<SnapshotMixedSegment>? Mixed { get; set; }
+}
+
+/// <summary>Serializable mirror of <see cref="DlsMixedSegment"/>.</summary>
+internal sealed class SnapshotMixedSegment
+{
+    public int ByteCount { get; set; }
+    public int CharCount { get; set; }
+    public SnapshotStringEncoding Encoding { get; set; } = new();
 }
 
 internal sealed class SnapshotChoiceSet
@@ -244,6 +271,46 @@ internal static class SnapshotMapping
             Option = FromDto(o.Option),
             DataType = o.DataType,
             NumberType = o.NumberType,
+            Encoding = FromDto(o.Encoding),
         }).ToList(),
+    };
+
+    public static SnapshotOption ToDto(DlsOption o) => new()
+    {
+        Option = ToDto(o.Option),
+        DataType = o.DataType,
+        NumberType = o.NumberType,
+        Encoding = ToDto(o.Encoding),
+    };
+
+    public static SnapshotStringEncoding? ToDto(DlsStringEncoding? e) => e is null ? null : new()
+    {
+        Kind = e.Kind,
+        CodePage = e.CodePage,
+        NumberType = e.NumberType,
+        NumberStyle = e.NumberStyle,
+        NumberFormat = e.NumberFormat,
+        Lookup = e.Lookup?.ToDictionary(kv => kv.Key, kv => kv.Value),
+        SpecialBytes = e.SpecialBytes?.ToList(),
+        SpecialChars = e.SpecialChars?.ToList(),
+        Mixed = e.Mixed?.Select(m => new SnapshotMixedSegment
+        {
+            ByteCount = m.ByteCount,
+            CharCount = m.CharCount,
+            Encoding = ToDto(m.Encoding)!,
+        }).ToList(),
+    };
+
+    public static DlsStringEncoding? FromDto(SnapshotStringEncoding? d) => d is null ? null : new()
+    {
+        Kind = d.Kind,
+        CodePage = d.CodePage,
+        NumberType = d.NumberType,
+        NumberStyle = d.NumberStyle,
+        NumberFormat = d.NumberFormat,
+        Lookup = d.Lookup,
+        SpecialBytes = d.SpecialBytes,
+        SpecialChars = d.SpecialChars,
+        Mixed = d.Mixed?.Select(m => new DlsMixedSegment(m.ByteCount, m.CharCount, FromDto(m.Encoding)!)).ToList(),
     };
 }

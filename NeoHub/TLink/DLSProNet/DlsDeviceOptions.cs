@@ -50,6 +50,14 @@ public sealed record DlsOption
     /// null for other types, or for a selection option in an archive too old to carry one.
     /// </summary>
     public DlsNumberType? NumberType { get; init; }
+
+    /// <summary>
+    /// For an <see cref="DlsOptionDataType.Ascii"/> (string) option, how its value field is encoded
+    /// (code page / BCD / IPv4 / number-as-text / DSC tables), captured from the option graph's
+    /// per-string encoding block; null for other types. Lets <see cref="DlsStringCodec"/> decode the
+    /// raw section bytes to readable text instead of showing a padded hex run.
+    /// </summary>
+    public DlsStringEncoding? Encoding { get; init; }
 }
 
 /// <summary>
