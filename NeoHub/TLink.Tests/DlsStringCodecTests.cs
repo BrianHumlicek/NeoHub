@@ -110,6 +110,15 @@ public class DlsStringCodecTests
     }
 
     [Fact]
+    public void DscUnicode_decodes_utf16_little_endian_and_trims_pad()
+    {
+        var enc = new DlsStringEncoding { Kind = DlsEncodingKind.DscUnicode };
+        // "AB" in UTF-16LE (41 00 42 00) then a space pad unit (20 00).
+        Assert.True(DlsStringCodec.TryDecode(new byte[] { 0x41, 0x00, 0x42, 0x00, 0x20, 0x00 }, enc, out var text));
+        Assert.Equal("AB", text);
+    }
+
+    [Fact]
     public void FirmwareHex_falls_back_to_hex()
     {
         var enc = new DlsStringEncoding { Kind = DlsEncodingKind.FirmwareHex };

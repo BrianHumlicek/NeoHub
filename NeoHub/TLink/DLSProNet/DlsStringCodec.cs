@@ -31,7 +31,7 @@ public enum DlsEncodingKind
     Bcd,
     /// <summary>Four bytes rendered as a dotted-quad IPv4 address.</summary>
     IPv4,
-    /// <summary>DSC's wide-character encoding (decoded big-endian UTF-16, best effort).</summary>
+    /// <summary>DSC's wide-character encoding (UTF-16 little-endian, per real panel reads).</summary>
     DscUnicode,
     /// <summary>A hex-rendered firmware version (raw-hex fallback; no standalone decode).</summary>
     FirmwareHex,
@@ -233,15 +233,16 @@ public static class DlsStringCodec
         catch (NotSupportedException) { return null; }
     }
 
-    // ---- DSC unicode (best effort) -------------------------------------------------------
+    // ---- DSC unicode ---------------------------------------------------------------------
 
+    // UTF-16 little-endian, confirmed against real HS-panel label reads (e.g. 5A 00 6F 00 = "Zo…").
     private static bool TryDecodeDscUnicode(byte[] bytes, out string text)
     {
         text = "";
         if (bytes.Length % 2 != 0) return false;
         try
         {
-            text = Encoding.BigEndianUnicode.GetString(bytes).Trim('\0', ' ');
+            text = Encoding.Unicode.GetString(bytes).Trim('\0', ' ');
             return true;
         }
         catch (ArgumentException) { return false; }
