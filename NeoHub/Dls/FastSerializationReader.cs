@@ -17,7 +17,9 @@
 using System.Collections;
 using System.Text;
 
-namespace DSC.TLink.DLSProNet;
+// Moved out of DSC.TLink into the Installer Console's DLS reader assembly: this is the deserializer
+// for DSC's on-disk archive format (.com.vin / .sec.bin), i.e. install-file parsing, not wire protocol.
+namespace NeoHub.Services.DLSProNet;
 
 /// <summary>
 /// The one-byte type tags used by <see cref="FastSerializationReader"/>. Values are fixed by

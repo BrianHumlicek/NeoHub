@@ -18,6 +18,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using DSC.TLink.DLSProNet;
+using NeoHub.Services.DLSProNet;
 using Xunit;
 
 namespace DSC.TLink.Tests;
@@ -131,7 +132,7 @@ public class DlsDeviceOptionsTests
     [Fact]
     public void Parse_reads_option_ids_and_data_types()
     {
-        var options = DlsDeviceOptions.Parse(BuildArchive()).Options;
+        var options = DlsDeviceOptionsReader.Parse(BuildArchive()).Options;
 
         Assert.Equal(2, options.Count);
 

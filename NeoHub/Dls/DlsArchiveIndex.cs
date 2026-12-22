@@ -91,7 +91,7 @@ public sealed class DlsArchiveIndex : IDlsArchiveIndex
         }
 
         var bytes = await File.ReadAllBytesAsync(path, ct);
-        return DlsOptionMap.Parse(bytes);
+        return DlsOptionMapReader.Parse(bytes);
     }
 
     public async Task<DlsDeviceOptions?> LoadDeviceOptionsAsync(DlsArchiveEntry entry, CancellationToken ct = default)
@@ -100,7 +100,7 @@ public sealed class DlsArchiveIndex : IDlsArchiveIndex
         try
         {
             var bytes = await File.ReadAllBytesAsync(entry.FilePath, ct);
-            return DlsDeviceOptions.Parse(bytes);
+            return DlsDeviceOptionsReader.Parse(bytes);
         }
         catch (Exception ex)
         {
@@ -123,7 +123,7 @@ public sealed class DlsArchiveIndex : IDlsArchiveIndex
         {
             try
             {
-                var device = DlsDevice.Parse(File.ReadAllBytes(path));
+                var device = DlsDeviceReader.Parse(File.ReadAllBytes(path));
                 entries.Add(new DlsArchiveEntry
                 {
                     FileName = Path.GetFileName(path),

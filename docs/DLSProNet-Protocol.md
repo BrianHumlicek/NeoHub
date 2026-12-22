@@ -404,7 +404,7 @@ NeoHub: [`SectionNumberId`](../NeoHub/TLink/DLSProNet/SectionNumberId.cs) (range
 What an option *means* — its placement on the wire and its data type — is not on the wire at
 all; it comes from the DLS client's per-model **device archive** (`{TypeID:X4}_{VerID:X2}{Variant}.com.vin`),
 a blob in the "optimized" binary serializer format (Simon Hewitt's `SerializationReader`, ported
-read-only as [`FastSerializationReader`](../NeoHub/TLink/DLSProNet/FastSerializationReader.cs)).
+read-only as [`FastSerializationReader`](../NeoHub/Dls/FastSerializationReader.cs)).
 Two parts of the archive matter:
 
 * The **section-number map** (`.sec.bin`, named by the archive's settings) gives, per option, the
@@ -418,9 +418,9 @@ Both store the option's identity as the **same `OptionID`** (a flags byte — `0
 `0x04` typeIndex, `0x10` type2Id+type2Index, `0x40` partitionIndex — then the present fields as
 optimized `UInt16`s; categoryID and typeID always present), so the two **join by `OptionId`** to
 give each mapped section both its wire placement and its type. One `ReadOptionId`
-([in `DlsOptionMap`](../NeoHub/TLink/DLSProNet/DlsOptionMap.cs)) serves both readers.
+([in `DlsOptionMapReader`](../NeoHub/Dls/DlsOptionMapReader.cs)) serves both readers.
 
-Reading the option graph means continuing past the settings dictionary (where `DlsDevice` stops)
+Reading the option graph means continuing past the settings dictionary (where `DlsDeviceReader` stops)
 through template/index tables into the DeviceOption list; a `DeviceOptionType` byte tags each
 record's subtype, and only the `OptionID` + type are kept (value fields are advanced past). A few
 record subtypes carry awkward payloads the reader must step over without materializing: an
@@ -619,8 +619,12 @@ Both sit under the shared TLink link layer and reuse the same AES-ECB primitive 
   [`DlsOptionMap`](../NeoHub/TLink/DLSProNet/DlsOptionMap.cs),
   [`DlsDevice`](../NeoHub/TLink/DLSProNet/DlsDevice.cs),
   [`DlsDeviceOptions`](../NeoHub/TLink/DLSProNet/DlsDeviceOptions.cs),
-  [`DlsValueCodec`](../NeoHub/TLink/DLSProNet/DlsValueCodec.cs),
-  [`FastSerializationReader`](../NeoHub/TLink/DLSProNet/FastSerializationReader.cs)).
+  [`DlsValueCodec`](../NeoHub/TLink/DLSProNet/DlsValueCodec.cs)).
+  The DLS install-file parsers that build those types from the on-disk archives live in `NeoHub/Dls/`,
+  not in the wire SDK ([`FastSerializationReader`](../NeoHub/Dls/FastSerializationReader.cs),
+  [`DlsOptionMapReader`](../NeoHub/Dls/DlsOptionMapReader.cs),
+  [`DlsDeviceOptionsReader`](../NeoHub/Dls/DlsDeviceOptionsReader.cs),
+  [`DlsDeviceReader`](../NeoHub/Dls/DlsDeviceReader.cs)).
 * Public client API: [`DLSProNetClient`](../NeoHub/TLink/DLSProNet/DLSProNetClient.cs).
 * Companion spec: [`TLink-ITv2-Protocol.md`](TLink-ITv2-Protocol.md).
 * DLS client assemblies (static reference, not redistributed):
@@ -641,16 +645,21 @@ NeoHub's own NEO-installer tool, not a DLS clone. Protocol and technical terms k
 assembly, so NeoHub never bundles or redistributes that data.
 
 * `DSC.TLink` — the wire SDK: transport, crypto, session/instruction layer, section-number read/write,
-  option map/graph parsers, value codec. All communication lives here.
+  the option map/graph **types** (`DlsOptionMap`, `DlsDeviceOptions`, `DlsDevice`, `OptionId`) and the
+  value codec. All communication lives here; the DLS install-file *parsing* that produces those types
+  does not — it is in `NeoHub.InstallerConsole.Dls` below, so the copyrighted-data boundary is honest.
 * `NeoHub.InstallerConsole.Abstractions` — the data-source seam NeoHub depends on:
-  [`IDlsArchiveIndex`](../NeoHub/InstallerConsole.Abstractions/IDlsArchiveIndex.cs) and the
-  catalog-source contracts ([`ICatalogSource`](../NeoHub/InstallerConsole.Abstractions/ICatalogSource.cs),
-  [`IParameterCatalog`](../NeoHub/InstallerConsole.Abstractions/IParameterCatalog.cs)).
-* `NeoHub.InstallerConsole.Dls` — the only assembly that reads a DLS install's copyrighted data:
+  [`IDlsArchiveIndex`](../NeoHub/InstallerConsole.Abstractions/IDlsArchiveIndex.cs) and
+  [`IDlsLabelSource`](../NeoHub/InstallerConsole.Abstractions/IDlsLabelSource.cs).
+* `NeoHub.InstallerConsole.Dls` — the only assembly that reads a DLS install's copyrighted data: the
+  archive parsers ([`FastSerializationReader`](../NeoHub/Dls/FastSerializationReader.cs),
+  [`DlsOptionMapReader`](../NeoHub/Dls/DlsOptionMapReader.cs),
+  [`DlsDeviceOptionsReader`](../NeoHub/Dls/DlsDeviceOptionsReader.cs),
+  [`DlsDeviceReader`](../NeoHub/Dls/DlsDeviceReader.cs)),
   [`DlsArchiveIndex`](../NeoHub/Dls/DlsArchiveIndex.cs) (the Archive folder) and
   [`DlsSqliteLabelSource`](../NeoHub/Dls/DlsSqliteLabelSource.cs) (the install's SQLite label store,
   behind `IDlsLabelSource`). Read at runtime from the user's own install, never shipped.
-  (`DlsInstallCatalogSource` is a dormant stub on the older string-keyed `ICatalogSource` seam.)
 * `NeoHub` — the app: the Installer Console UI plus its own shippable data (the bundled structural
-  naming `DlsOptionNaming` + `Catalogs/Dls/*.json`, and `BundledCatalogSource`). It references the
-  abstractions; only its composition root names the DLS reader assembly.
+  naming `DlsOptionNaming` + `Catalogs/Dls/*.json`) and the content-addressed snapshot store that holds
+  an imported catalog. It references the abstractions; only its composition root names the DLS reader
+  assembly.

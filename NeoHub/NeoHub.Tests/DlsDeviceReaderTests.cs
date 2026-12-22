@@ -19,6 +19,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using DSC.TLink.DLSProNet;
+using NeoHub.Services.DLSProNet;
 using Xunit;
 
 namespace DSC.TLink.Tests;
