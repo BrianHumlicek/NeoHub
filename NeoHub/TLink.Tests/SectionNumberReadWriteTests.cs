@@ -67,7 +67,8 @@ public class SectionNumberReadWriteTests
 
         public Task<Result<ReadOnlyMemory<byte>>> ExchangeAsync(ReadOnlyMemory<byte> commandPayload, CancellationToken ct = default) =>
             throw new NotSupportedException();
-        public Task<Result<DLSProNetInstruction>> NopAsync(CancellationToken ct = default) =>
+        public Task<Result<DLSProNetInstruction>> NopAsync(
+            DlsOptionTransport transport = DlsOptionTransport.PanelTunnel, CancellationToken ct = default) =>
             throw new NotSupportedException();
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

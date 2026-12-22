@@ -470,8 +470,17 @@ internal sealed class DLSProNetSession : IDLSProNetSession
         }
     }
 
-    public Task<Result<DLSProNetInstruction>> NopAsync(CancellationToken ct = default)
-        => SendCommandAsync(new DLSProNetInstruction(DLSProNetCommand.NOP, ReadOnlyMemory<byte>.Empty), ct);
+    public Task<Result<DLSProNetInstruction>> NopAsync(
+        DlsOptionTransport transport = DlsOptionTransport.PanelTunnel, CancellationToken ct = default)
+    {
+        var nop = new DLSProNetInstruction(DLSProNetCommand.NOP, ReadOnlyMemory<byte>.Empty);
+        // Route the heartbeat to the selected module: the directly-connected communicator answers a
+        // bare direct frame, whereas a tunnelled NOP reaches the panel behind it and NACKs 0x02 when
+        // the communicator was the intended target.
+        return transport == DlsOptionTransport.CommunicatorDirect
+            ? SendDirectCommandAsync(nop, ct)
+            : SendCommandAsync(nop, ct);
+    }
 
     public async ValueTask DisposeAsync()
     {

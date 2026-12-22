@@ -647,7 +647,7 @@
             using var op = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
             op.CancelAfter(OperationTimeout);
 
-            var result = await _session.PingAsync(op.Token);
+            var result = await _session.PingAsync(_transport, op.Token);
             Snackbar.Add(result.IsSuccess ? "Panel responded." : $"Ping failed: {result.Error!.Value.Message}",
                 result.IsSuccess ? Severity.Success : Severity.Error);
         }

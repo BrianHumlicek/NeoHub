@@ -93,7 +93,28 @@ public class DLSProNetTypedCommandTests
         Assert.True(createResult.IsSuccess, createResult.IsFailure ? createResult.Error!.Value.ToString() : null);
         await using var session = createResult.Value;
 
-        var reply = await session.NopAsync(cts.Token);
+        var reply = await session.NopAsync(ct: cts.Token);
+
+        Assert.True(reply.IsSuccess, reply.IsFailure ? reply.Error!.Value.ToString() : null);
+        Assert.Equal((ushort)DLSProNetCommand.ACK, reply.Value.Command);
+    }
+
+    [Fact]
+    public async Task Nop_routes_direct_for_the_communicator_module()
+    {
+        // A communicator-module NOP must travel as a bare direct frame and expect a bare direct
+        // reply. If it wrongly tunnelled, it would look for a 0x0003 relay reply and fail to parse
+        // this direct one — so a success here proves the direct routing.
+        var ack = new DLSProNetInstruction(DLSProNetCommand.ACK, ReadOnlyMemory<byte>.Empty);
+        var inbound = CleartextHeaderWire().Concat(EncryptedDirectReplyWire(ack)).ToArray();
+        var pipe = TestDuplexPipe.WithInbound(inbound);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var createResult = await DLSProNetSession.CreateAsync(pipe, NullLoggerFactory.Instance, ct: cts.Token);
+        Assert.True(createResult.IsSuccess, createResult.IsFailure ? createResult.Error!.Value.ToString() : null);
+        await using var session = createResult.Value;
+
+        var reply = await session.NopAsync(DlsOptionTransport.CommunicatorDirect, cts.Token);
 
         Assert.True(reply.IsSuccess, reply.IsFailure ? reply.Error!.Value.ToString() : null);
         Assert.Equal((ushort)DLSProNetCommand.ACK, reply.Value.Command);
@@ -111,7 +132,7 @@ public class DLSProNetTypedCommandTests
         Assert.True(createResult.IsSuccess, createResult.IsFailure ? createResult.Error!.Value.ToString() : null);
         await using var session = createResult.Value;
 
-        var reply = await session.NopAsync(cts.Token);
+        var reply = await session.NopAsync(ct: cts.Token);
 
         Assert.True(reply.IsFailure);
         Assert.Equal(TLinkErrorCode.Nack, reply.Error!.Value.Code);
@@ -134,10 +155,10 @@ public class DLSProNetTypedCommandTests
         Assert.True(createResult.IsSuccess, createResult.IsFailure ? createResult.Error!.Value.ToString() : null);
         await using var session = createResult.Value;
 
-        var first = await session.NopAsync(cts.Token);
+        var first = await session.NopAsync(ct: cts.Token);
         Assert.True(first.IsSuccess, first.IsFailure ? first.Error!.Value.ToString() : null);
 
-        var second = await session.NopAsync(cts.Token);
+        var second = await session.NopAsync(ct: cts.Token);
         Assert.True(second.IsSuccess, second.IsFailure ? second.Error!.Value.ToString() : null);
     }
 
@@ -154,7 +175,7 @@ public class DLSProNetTypedCommandTests
         Assert.True(createResult.IsSuccess, createResult.IsFailure ? createResult.Error!.Value.ToString() : null);
         await using var session = createResult.Value;
 
-        var reply = await session.NopAsync(cts.Token);
+        var reply = await session.NopAsync(ct: cts.Token);
 
         Assert.True(reply.IsFailure);
         Assert.Equal(TLinkErrorCode.PacketParseError, reply.Error!.Value.Code);
@@ -178,6 +199,16 @@ public class DLSProNetTypedCommandTests
         // The panel's reply instruction travels inside a console relay reply frame (command 0x0003).
         var relay = DlsConsoleFrame.Build(DlsConsoleFrame.RelayResponseCommand, reply.Encode(echoedSequence, 0x01));
         var frame = TLinkFrameCodec.Encode(InboundConsoleHeader, relay);
+        return framing.WriteFrame(frame).Value;
+    }
+
+    // A communicator-direct reply is a bare TLInstructionHelper frame — no 0x0007 relay wrapper.
+    private static byte[] EncryptedDirectReplyWire(DLSProNetInstruction reply)
+    {
+        using var framing = new DlsAesFraming();
+        framing.ActivateEncryption(ExpectedKey);
+        var direct = DlsConsoleFrame.BuildDirect(reply.Command, reply.Data.Span);
+        var frame = TLinkFrameCodec.Encode(InboundConsoleHeader, direct);
         return framing.WriteFrame(frame).Value;
     }
 

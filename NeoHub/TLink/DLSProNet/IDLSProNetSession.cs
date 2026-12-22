@@ -63,6 +63,13 @@ internal interface IDLSProNetSession : IAsyncDisposable
     /// </summary>
     Task<Result<DLSProNetInstruction>> SendDirectCommandAsync(DLSProNetInstruction request, CancellationToken ct = default);
 
-    /// <summary>Send a NOP heartbeat and return the panel's reply.</summary>
-    Task<Result<DLSProNetInstruction>> NopAsync(CancellationToken ct = default);
+    /// <summary>
+    /// Send a NOP heartbeat and return the module's reply. The heartbeat must reach the module the
+    /// caller currently has selected: a <see cref="DlsOptionTransport.CommunicatorDirect"/> NOP is a
+    /// bare direct frame to the connected communicator, while <see cref="DlsOptionTransport.PanelTunnel"/>
+    /// relays it through the 0x0007 tunnel to the panel behind it. Tunnelling a NOP that was meant for
+    /// the communicator makes the panel NACK 0x02 (wrong module).
+    /// </summary>
+    Task<Result<DLSProNetInstruction>> NopAsync(
+        DlsOptionTransport transport = DlsOptionTransport.PanelTunnel, CancellationToken ct = default);
 }

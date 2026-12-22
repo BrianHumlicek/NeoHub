@@ -158,10 +158,16 @@ public sealed class DlsPanelSession : IAsyncDisposable
         DlsOptionMap map, DlsOptionTransport transport = DlsOptionTransport.PanelTunnel) =>
         new(map, _session, transport);
 
-    /// <summary>Send a NOP heartbeat; a successful result means the panel answered.</summary>
-    public async Task<Result> PingAsync(CancellationToken ct = default)
+    /// <summary>
+    /// Send a NOP heartbeat to the currently-selected module; a successful result means it answered.
+    /// Pass the transport of the module in use so the heartbeat is framed for it — a communicator
+    /// module needs <see cref="DlsOptionTransport.CommunicatorDirect"/>, otherwise the panel behind it
+    /// NACKs the tunnelled NOP.
+    /// </summary>
+    public async Task<Result> PingAsync(
+        DlsOptionTransport transport = DlsOptionTransport.PanelTunnel, CancellationToken ct = default)
     {
-        var reply = await _session.NopAsync(ct);
+        var reply = await _session.NopAsync(transport, ct);
         return reply.IsSuccess ? Result.Ok() : Result.Fail(reply.Error!.Value);
     }
 
