@@ -416,6 +416,395 @@ internal sealed class FastSerializationReader : BinaryReader
         };
     }
 
+    // ---- option-graph advance primitives -------------------------------------------------
+    // The .com.vin option graph (DlsDeviceOptionsReader) needs to advance past a few more
+    // serializer shapes than the section-number map does: optimized DateTime, an owned-element
+    // list (ReadList<T> for an IOwnedDataSerializable T, which has both a typed-array form and an
+    // ObjectArray form whose elements are BinaryFormatter/MS-NRBF blobs), a Dictionary<int,string>,
+    // and a char array. These only ever need to ADVANCE the stream (the type is known from the
+    // option subtype), so none materializes a value.
+
+    /// <summary>Advance past a 7-bit-length-prefixed string (also an MS-NRBF LengthPrefixedString).</summary>
+    private void SkipLengthPrefixedString()
+    {
+        int length = ReadOptimizedInt32(); // read first: `Position += ReadOptimizedInt32()` would
+        BaseStream.Position += length;      // capture Position before the read and drop the prefix byte
+    }
+
+    /// <summary>Advance past an LEB128 varint of any width.</summary>
+    private void SkipVarint()
+    {
+        byte b;
+        do { b = ReadByte(); } while ((b & 0x80) != 0);
+    }
+
+    /// <summary>
+    /// Advance past an optimized DateTime (3-byte date vector; if the high bit of the vector is
+    /// set, a trailing time/kind span follows).
+    /// </summary>
+    internal void SkipOptimizedDateTime()
+    {
+        int vector = ReadByte() | (ReadByte() << 8) | (ReadByte() << 16);
+        if (((vector >> 23) & 1) == 0)
+            return;
+
+        byte b = (byte)(ReadByte() & 0xFC);
+        if (b == 0)
+        {
+            ReadByte();
+            return;
+        }
+
+        int timeVector = b | (ReadByte() << 8);
+        bool hasTime = ((timeVector >> 2) & 1) != 0;
+        bool hasSeconds = ((timeVector >> 3) & 1) != 0;
+        bool hasMilliseconds = ((timeVector >> 4) & 1) != 0;
+        bool hasDays = ((timeVector >> 1) & 1) != 0;
+        if (hasMilliseconds) BaseStream.Position += 2;
+        else if (hasSeconds && hasTime) BaseStream.Position += 1;
+        if (hasDays) SkipVarint();
+    }
+
+    /// <summary>Advance past a char array (tag already not consumed: reads tag, flags, elements).</summary>
+    internal void SkipCharArray()
+    {
+        var code = ReadTypeCode();
+        if (code is SerializedType.NullType or SerializedType.EmptyTypedArrayType)
+            return;
+        BitArray? flags = ReadTypedArrayOptimizeFlags(code);
+        int count = ReadOptimizedInt32();
+        for (int i = 0; i < count; i++)
+        {
+            if (IsOptimized(flags, i)) SkipVarint();
+            else ReadChar();
+        }
+    }
+
+    /// <summary>Advance past a <c>Dictionary&lt;int,string&gt;</c> (key int-array then value string-array).</summary>
+    internal void SkipDictionaryIntString()
+    {
+        var keyCode = ReadTypeCode();
+        switch (keyCode)
+        {
+            case SerializedType.NullType:
+            case SerializedType.EmptyTypedArrayType:
+            case SerializedType.EmptyObjectArrayType:
+                break;
+            case SerializedType.Int32ArrayType: ReadInt32Array(); break;
+            case SerializedType.UInt16ArrayType: ReadUInt16Array(); break;
+            case SerializedType.Int16ArrayType: ReadInt16Array(); break;
+            case SerializedType.ByteArrayType: ReadRawByteArray(); break;
+            default: throw new NotSupportedException($"Unsupported dictionary key-array tag {keyCode}.");
+        }
+        ReadTaggedStringArray();
+    }
+
+    /// <summary>
+    /// Advance past a <c>ReadList&lt;T&gt;</c> of an owned-data element type. <paramref name="readElement"/>
+    /// advances past one element. Handles both wire forms: the typed-array optimize forms and the
+    /// ObjectArray form (whose elements are BinaryFormatter/MS-NRBF blobs).
+    /// </summary>
+    internal void SkipOwnedList(Action<FastSerializationReader> readElement)
+    {
+        var code = ReadTypeCode();
+        switch (code)
+        {
+            case SerializedType.NullType:
+            case SerializedType.EmptyTypedArrayType:
+            case SerializedType.EmptyObjectArrayType:
+                return;
+            case SerializedType.ObjectArrayType:
+                SkipOptimizedObjectArray(readElement);
+                return;
+            case SerializedType.NonOptimizedTypedArrayType:
+            case SerializedType.FullyOptimizedTypedArrayType:
+            case SerializedType.PartiallyOptimizedTypedArrayType:
+                break;
+            default:
+                throw new NotSupportedException($"Unsupported owned-list tag {code}.");
+        }
+
+        BitArray? flags = ReadTypedArrayOptimizeFlags(code);
+        int count = ReadOptimizedInt32();
+        for (int i = 0; i < count; i++)
+        {
+            if (flags is null)
+                ProcessObjectAdvance(ReadTypeCode(), readElement); // NonOptimized: a full object record
+            else if (ReferenceEquals(flags, FullyOptimizableTypedArray) || !flags[i])
+                readElement(this);                                  // Fully, or partial bit clear: owned data
+            // partial bit set: element is null/default, no bytes
+        }
+    }
+
+    // ReadOptimizedObjectArray(Type): an optimized count then per-element type-tagged records.
+    private void SkipOptimizedObjectArray(Action<FastSerializationReader> readElement)
+    {
+        int count = ReadOptimizedInt32();
+        for (int i = 0; i < count; i++)
+        {
+            var code = ReadTypeCode();
+            switch (code)
+            {
+                case SerializedType.NullSequenceType:
+                    i += ReadOptimizedInt32();
+                    break;
+                case SerializedType.DuplicateValueSequenceType:
+                    ProcessObjectAdvance(ReadTypeCode(), readElement);
+                    i += ReadOptimizedInt32();
+                    break;
+                case SerializedType.DBNullSequenceType:
+                    i += ReadOptimizedInt32();
+                    break;
+                case SerializedType.NullType:
+                    break;
+                default:
+                    ProcessObjectAdvance(code, readElement);
+                    break;
+            }
+        }
+    }
+
+    // Byte-advancing port of SerializationReader.processObject for the tags the option graph emits.
+    private void ProcessObjectAdvance(SerializedType code, Action<FastSerializationReader>? ownedElement)
+    {
+        if ((int)code < 128) { SkipVarint(); return; } // readTokenizedString
+
+        switch (code)
+        {
+            // null / booleans / zero / one / minus-one / empty: no payload
+            case SerializedType.NullType:
+            case SerializedType.DBNullType:
+            case SerializedType.BooleanTrueType:
+            case SerializedType.BooleanFalseType:
+            case SerializedType.ZeroByteType:
+            case SerializedType.ZeroSByteType:
+            case SerializedType.ZeroCharType:
+            case SerializedType.ZeroDecimalType:
+            case SerializedType.ZeroDoubleType:
+            case SerializedType.ZeroSingleType:
+            case SerializedType.ZeroInt16Type:
+            case SerializedType.ZeroInt32Type:
+            case SerializedType.ZeroInt64Type:
+            case SerializedType.ZeroUInt16Type:
+            case SerializedType.ZeroUInt32Type:
+            case SerializedType.ZeroUInt64Type:
+            case SerializedType.OneByteType:
+            case SerializedType.OneSByteType:
+            case SerializedType.OneCharType:
+            case SerializedType.OneDecimalType:
+            case SerializedType.OneDoubleType:
+            case SerializedType.OneSingleType:
+            case SerializedType.OneInt16Type:
+            case SerializedType.OneInt32Type:
+            case SerializedType.OneInt64Type:
+            case SerializedType.OneUInt16Type:
+            case SerializedType.OneUInt32Type:
+            case SerializedType.OneUInt64Type:
+            case SerializedType.MinusOneInt16Type:
+            case SerializedType.MinusOneInt32Type:
+            case SerializedType.MinusOneInt64Type:
+            case SerializedType.EmptyStringType:
+            case SerializedType.SingleSpaceType:
+            case SerializedType.YStringType:
+            case SerializedType.NStringType:
+            case SerializedType.MinDateTimeType:
+            case SerializedType.MaxDateTimeType:
+            case SerializedType.ZeroTimeSpanType:
+            case SerializedType.EmptyGuidType:
+            case SerializedType.EmptyObjectArrayType:
+                return;
+
+            // optimized varints
+            case SerializedType.OptimizedInt16Type:
+            case SerializedType.OptimizedInt16NegativeType:
+            case SerializedType.OptimizedUInt16Type:
+            case SerializedType.OptimizedInt32Type:
+            case SerializedType.OptimizedInt32NegativeType:
+            case SerializedType.OptimizedUInt32Type:
+            case SerializedType.OptimizedInt64Type:
+            case SerializedType.OptimizedInt64NegativeType:
+            case SerializedType.OptimizedUInt64Type:
+            case SerializedType.OptimizedTimeSpanType:
+                SkipVarint();
+                return;
+
+            // fixed-width primitives (and DateTime/TimeSpan ticks, Guid, BitVector32)
+            case SerializedType.ByteType:
+            case SerializedType.SByteType:
+                BaseStream.Position += 1; return;
+            case SerializedType.Int16Type:
+            case SerializedType.UInt16Type:
+                BaseStream.Position += 2; return;
+            case SerializedType.Int32Type:
+            case SerializedType.UInt32Type:
+            case SerializedType.SingleType:
+            case SerializedType.BitVector32Type:
+                BaseStream.Position += 4; return;
+            case SerializedType.Int64Type:
+            case SerializedType.UInt64Type:
+            case SerializedType.DoubleType:
+            case SerializedType.DateTimeType:
+            case SerializedType.TimeSpanType:
+                BaseStream.Position += 8; return;
+            case SerializedType.GuidType:
+                BaseStream.Position += 16; return;
+
+            case SerializedType.CharType:
+            case SerializedType.SingleCharStringType:
+                ReadChar(); return;
+            case SerializedType.OptimizedDateTimeType:
+                SkipOptimizedDateTime(); return;
+            case SerializedType.ObjectArrayType:
+                SkipOptimizedObjectArray(ownedElement ?? (_ =>
+                    throw new NotSupportedException("Owned object array without element reader."))); return;
+            case SerializedType.SingleInstanceType:
+                if (ownedElement is null)
+                    throw new NotSupportedException("SingleInstance object without element reader.");
+                ownedElement(this); return;
+            case SerializedType.OtherType:
+                SkipBinaryFormatterObject(); return;
+
+            default:
+                throw new NotSupportedException($"Unsupported object tag {code}.");
+        }
+    }
+
+    /// <summary>
+    /// Advance past one BinaryFormatter (MS-NRBF) object graph, leaving the stream positioned
+    /// immediately after its MessageEnd record. The graph is read (not interpreted) — no type is
+    /// loaded and no code runs. (The alternative, <c>System.Formats.Nrbf.NrbfDecoder</c>, would do
+    /// the same read-only advance without this hand-rolled walker, at the cost of a NuGet dependency.)
+    /// </summary>
+    internal void SkipBinaryFormatterObject()
+    {
+        // PrimitiveTypeEnumeration: fixed widths; 'c' = char (ReadChar), 's' = length-prefixed string.
+        var classes = new Dictionary<int, (byte binaryType, byte primType)[]>();
+
+        void SkipPrimitive(byte primitiveType)
+        {
+            switch (primitiveType)
+            {
+                case 1: case 2: case 10: BaseStream.Position += 1; break;          // Boolean/Byte/SByte
+                case 7: case 14: BaseStream.Position += 2; break;                   // Int16/UInt16
+                case 8: case 15: case 11: BaseStream.Position += 4; break;          // Int32/UInt32/Single
+                case 9: case 16: case 6: case 12: case 13: BaseStream.Position += 8; break; // Int64/UInt64/Double/TimeSpan/DateTime
+                case 3: ReadChar(); break;                                          // Char
+                case 5: case 18: SkipLengthPrefixedString(); break;                 // Decimal (string)/String
+                case 17: break;                                                     // Null
+                default: throw new NotSupportedException($"NRBF primitive type {primitiveType}.");
+            }
+        }
+
+        (byte, byte)[] ReadMemberTypeInfo(int memberCount)
+        {
+            var binaryTypes = new byte[memberCount];
+            for (int i = 0; i < memberCount; i++) binaryTypes[i] = ReadByte();
+            var schema = new (byte, byte)[memberCount];
+            for (int i = 0; i < memberCount; i++)
+            {
+                byte bt = binaryTypes[i];
+                byte prim = 0;
+                switch (bt)
+                {
+                    case 0: prim = ReadByte(); break;                 // Primitive + PrimitiveTypeEnum
+                    case 3: SkipLengthPrefixedString(); break;        // SystemClass name
+                    case 4: SkipLengthPrefixedString(); BaseStream.Position += 4; break; // Class name + libraryId
+                    case 7: prim = ReadByte(); break;                 // PrimitiveArray + PrimitiveTypeEnum
+                    // 1 String, 2 Object, 5 ObjectArray, 6 StringArray: no extra
+                }
+                schema[i] = (bt, prim);
+            }
+            return schema;
+        }
+
+        (int objectId, int memberCount) ReadClassInfo()
+        {
+            int objectId = ReadInt32();
+            SkipLengthPrefixedString();         // class name
+            int memberCount = ReadInt32();
+            for (int i = 0; i < memberCount; i++) SkipLengthPrefixedString();
+            return (objectId, memberCount);
+        }
+
+        void SkipMemberValues((byte binaryType, byte primType)[] schema)
+        {
+            foreach (var (binaryType, primType) in schema)
+            {
+                if (binaryType == 0) SkipPrimitive(primType); // inline primitive
+                else ReadRecord();                            // nested record
+            }
+        }
+
+        bool ReadRecord()
+        {
+            byte recordType = ReadByte();
+            switch (recordType)
+            {
+                case 0: BaseStream.Position += 16; break;                          // SerializationHeader
+                case 12: ReadInt32(); SkipLengthPrefixedString(); break;           // BinaryLibrary
+                case 4: // SystemClassWithMembersAndTypes
+                case 5: // ClassWithMembersAndTypes
+                {
+                    var (objectId, memberCount) = ReadClassInfo();
+                    var schema = ReadMemberTypeInfo(memberCount);
+                    if (recordType == 5) BaseStream.Position += 4;                 // libraryId
+                    classes[objectId] = schema;
+                    SkipMemberValues(schema);
+                    break;
+                }
+                case 1: // ClassWithId
+                {
+                    ReadInt32();
+                    int metadataId = ReadInt32();
+                    SkipMemberValues(classes[metadataId]);
+                    break;
+                }
+                case 6: ReadInt32(); SkipLengthPrefixedString(); break;            // BinaryObjectString
+                case 8: SkipPrimitive(ReadByte()); break;                          // MemberPrimitiveTyped
+                case 9: ReadInt32(); break;                                        // MemberReference
+                case 10: break;                                                    // ObjectNull
+                case 13: ReadByte(); break;                                        // ObjectNullMultiple256
+                case 14: ReadInt32(); break;                                       // ObjectNullMultiple
+                case 15: // ArraySinglePrimitive
+                {
+                    ReadInt32();
+                    int length = ReadInt32();
+                    byte primType = ReadByte();
+                    for (int i = 0; i < length; i++) SkipPrimitive(primType);
+                    break;
+                }
+                case 16: // ArraySingleObject
+                case 17: // ArraySingleString
+                {
+                    ReadInt32();
+                    int length = ReadInt32();
+                    int read = 0;
+                    while (read < length)
+                    {
+                        byte next = PeekByte();
+                        if (next == 13) { ReadByte(); read += ReadByte(); }
+                        else if (next == 14) { ReadByte(); read += ReadInt32(); }
+                        else { ReadRecord(); read++; }
+                    }
+                    break;
+                }
+                case 11: return true;                                              // MessageEnd
+                default: throw new NotSupportedException($"NRBF record {recordType}.");
+            }
+            return false;
+        }
+
+        while (!ReadRecord()) { }
+    }
+
+    private byte PeekByte()
+    {
+        long pos = BaseStream.Position;
+        byte value = ReadByte();
+        BaseStream.Position = pos;
+        return value;
+    }
+
     // ---- helpers -------------------------------------------------------------------------
 
     private SerializedType ReadTypeCode() => (SerializedType)ReadByte();

@@ -1,15 +1,21 @@
-@page "/dls"
+@page "/installer-console"
 @using System.Net
 @using DSC.TLink
 @using DSC.TLink.DLSProNet
 @using NeoHub.Services.DLSProNet
+@using NeoHub.Services.DLSProNet.Catalog
+@using NeoHub.Services.DLSProNet.Standalone
 @inject IDlsArchiveIndex ArchiveIndex
+@inject IDlsOptionNaming Naming
+@inject IDlsLabelSource Labels
+@inject IDlsImporter Importer
+@inject SnapshotStore Snapshots
 @inject ILoggerFactory LoggerFactory
 @inject ISnackbar Snackbar
 @inject IDialogService DialogService
 @implements IAsyncDisposable
 
-<PageTitle>DLS Panel</PageTitle>
+<PageTitle>Installer Console</PageTitle>
 
 <MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="mt-4">
 
@@ -43,6 +49,44 @@
         @if (_error is not null)
         {
             <MudAlert Severity="Severity.Error" Class="mt-3" Dense="true">@_error</MudAlert>
+        }
+    </MudPaper>
+
+    <MudPaper Class="pa-3 mb-4">
+        <MudStack Row="true" Spacing="4" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
+            <MudIcon Icon="@Icons.Material.Filled.CloudDownload" />
+            <MudText Typo="Typo.subtitle2">Standalone data</MudText>
+            @if (Snapshots.HasData)
+            {
+                <MudChip T="string" Color="Color.Success" Size="Size.Small" Icon="@Icons.Material.Filled.CheckCircle">
+                    Using imported DLS data — the DLS install is no longer needed
+                </MudChip>
+            }
+            else
+            {
+                <MudChip T="string" Color="Color.Default" Size="Size.Small">Using the live DLS install</MudChip>
+            }
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.CloudDownload"
+                       OnClick="ImportFromDlsAsync" Disabled="@(_importing || !Importer.CanImport)">
+                @(Snapshots.HasData ? "Re-import from DLS" : "Import from DLS")
+            </MudButton>
+            @if (_importing)
+            {
+                <MudProgressCircular Indeterminate="true" Size="Size.Small" />
+                <MudText Typo="Typo.caption">@_importStatus</MudText>
+            }
+            else if (_importResult is { } r)
+            {
+                <MudText Typo="Typo.caption">
+                    Imported @r.Imported device@(r.Imported == 1 ? "" : "s")@(r.Skipped > 0 ? $", skipped {r.Skipped}" : "") of @r.Total.
+                </MudText>
+            }
+        </MudStack>
+        @if (!Importer.CanImport && !Snapshots.HasData)
+        {
+            <MudText Typo="Typo.caption" Class="mt-2 mud-text-secondary">
+                No DLS install found to import from. Set the DLS archives / label-database paths, or import on a machine that has DLS.
+            </MudText>
         }
     </MudPaper>
 
@@ -116,7 +160,27 @@
             <MudDataGrid T="OptionRow" Items="_filtered" Dense="true" Hover="true" Virtualize="true"
                          FixedHeader="true" Height="60vh">
                 <Columns>
-                    <PropertyColumn Property="x => x.Display" Title="Option" />
+                    <TemplateColumn Title="Option">
+                        <CellTemplate>
+                            <MudStack Spacing="0">
+                                <MudText Typo="Typo.body2">@context.Item.Display</MudText>
+                                <MudText Typo="Typo.caption" Class="mud-text-secondary" Style="font-family:monospace;">@context.Item.Code</MudText>
+                            </MudStack>
+                        </CellTemplate>
+                    </TemplateColumn>
+                    <TemplateColumn Title="Type">
+                        <CellTemplate>
+                            @if (context.Item.DataType is { } dt)
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Text"
+                                         Color="@TypeColor(dt)">@dt</MudChip>
+                            }
+                            else
+                            {
+                                <MudText Typo="Typo.caption" Class="mud-text-secondary">—</MudText>
+                            }
+                        </CellTemplate>
+                    </TemplateColumn>
                     <PropertyColumn Property="x => x.Sections" Title="Sections" />
                     <PropertyColumn Property="x => x.Length" Title="Len" />
                     <TemplateColumn Title="Value (hex)">
@@ -128,14 +192,34 @@
                                 <MudText Typo="Typo.body2" Style="font-family:monospace;">
                                     @(context.Item.ValueHex ?? "—")
                                 </MudText>
+                                @if (context.Item.DecodedDisplay is { } decoded)
+                                {
+                                    <MudText Typo="Typo.caption" Class="mud-text-secondary">= @decoded</MudText>
+                                }
                             </MudStack>
                         </CellTemplate>
                     </TemplateColumn>
-                    <TemplateColumn Title="Write (hex)">
+                    <TemplateColumn Title="Write">
                         <CellTemplate>
                             <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
-                                <MudTextField T="string" @bind-Value="context.Item.EditHex" Margin="Margin.Dense"
-                                              Variant="Variant.Outlined" Style="min-width:160px; font-family:monospace;" />
+                                @if (context.Item.CanTypeValue && context.Item.UseTypedInput)
+                                {
+                                    <MudTextField T="string" @bind-Value="context.Item.EditValue" Margin="Margin.Dense"
+                                                  Variant="Variant.Outlined" Placeholder="number"
+                                                  Style="min-width:120px;" />
+                                }
+                                else
+                                {
+                                    <MudTextField T="string" @bind-Value="context.Item.EditHex" Margin="Margin.Dense"
+                                                  Variant="Variant.Outlined" Placeholder="hex"
+                                                  Style="min-width:120px; font-family:monospace;" />
+                                }
+                                @if (context.Item.CanTypeValue)
+                                {
+                                    <MudIconButton Icon="@Icons.Material.Filled.SwapHoriz" Size="Size.Small"
+                                                   Title="@(context.Item.UseTypedInput ? "Switch to hex" : "Switch to typed value")"
+                                                   OnClick="@(() => context.Item.UseTypedInput = !context.Item.UseTypedInput)" />
+                                }
                                 <MudIconButton Icon="@Icons.Material.Filled.Upload" Size="Size.Small"
                                                Color="Color.Primary" Disabled="@context.Item.Busy"
                                                OnClick="@(() => WriteRowAsync(context.Item))" />
@@ -173,6 +257,10 @@
     private List<OptionRow> _rows = new();
     private List<OptionRow> _filtered = new();
     private string _filter = "";
+
+    private bool _importing;
+    private string _importStatus = "";
+    private DlsImportResult? _importResult;
 
     private readonly CancellationTokenSource _cts = new();
 
@@ -218,6 +306,48 @@
         finally
         {
             _connecting = false;
+        }
+    }
+
+    private async Task ImportFromDlsAsync()
+    {
+        _importing = true;
+        _importResult = null;
+        _importStatus = "Starting…";
+        try
+        {
+            var progress = new Progress<DlsImportProgress>(p =>
+            {
+                _importStatus = p.Total > 0 ? $"{p.Done}/{p.Total} — {p.Current}" : p.Current;
+                _ = InvokeAsync(StateHasChanged);
+            });
+
+            var result = await Importer.ImportAllAsync(progress, _cts.Token);
+            _importResult = result;
+            Snackbar.Add(
+                $"Imported {result.Imported} device(s) from DLS. NeoHub now runs from imported data.",
+                Severity.Success);
+
+            // The composite sources now serve the imported snapshots. Refresh what the page shows.
+            if (_header is not null)
+            {
+                _candidates = ArchiveIndex.FindCandidates(_header.DeviceType);
+                _entry = ArchiveIndex.ResolveBest(_header);
+                if (_entry is not null)
+                    await LoadMapAsync(_entry);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // page disposed / navigated away
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Import failed: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _importing = false;
         }
     }
 
@@ -272,7 +402,31 @@
                 : DlsOptionTransport.PanelTunnel;
 
             _accessor = _session!.CreateOptionAccessor(_map, _transport);
-            _rows = _map.Options.Select(o => new OptionRow(o)).ToList();
+
+            // Join the device's option graph (.com.vin) by OptionId to type each mapped section.
+            var deviceOptions = await ArchiveIndex.LoadDeviceOptionsAsync(entry, _cts.Token);
+            var byId = deviceOptions is null
+                ? new Dictionary<OptionId, DlsOption>()
+                : deviceOptions.Options
+                    .GroupBy(o => o.Option)
+                    .ToDictionary(g => g.Key, g => g.First());
+
+            _rows = _map.Options
+                .Select(o => new OptionRow(o, Naming,
+                    byId.TryGetValue(o.Option, out var typed) ? typed : null))
+                .ToList();
+
+            // Enrich with the DSC install's choice names when a label source is configured: the named
+            // choices of each selection option, scoped to the resolved device.
+            if (Labels.IsAvailable)
+            {
+                foreach (var row in _rows)
+                {
+                    if (row.DataType is DlsOptionDataType.Selection or DlsOptionDataType.Function)
+                        row.SelectionChoices = await Labels.GetSelectionChoicesAsync(entry, row.Option, _cts.Token);
+                }
+            }
+
             ApplyFilter();
         }
         catch (Exception ex)
@@ -290,8 +444,21 @@
         _filtered = string.IsNullOrWhiteSpace(_filter)
             ? _rows
             : _rows.Where(r => r.Display.Contains(_filter, StringComparison.OrdinalIgnoreCase)
-                            || r.Sections.Contains(_filter, StringComparison.OrdinalIgnoreCase)).ToList();
+                            || r.Code.Contains(_filter, StringComparison.OrdinalIgnoreCase)
+                            || r.Sections.Contains(_filter, StringComparison.OrdinalIgnoreCase)
+                            || (r.DataType?.ToString().Contains(_filter, StringComparison.OrdinalIgnoreCase) ?? false)).ToList();
     }
+
+    private static Color TypeColor(DlsOptionDataType dataType) => dataType switch
+    {
+        DlsOptionDataType.Bool => Color.Success,
+        DlsOptionDataType.Selection => Color.Info,
+        DlsOptionDataType.Function => Color.Info,
+        DlsOptionDataType.UInt => Color.Primary,
+        DlsOptionDataType.Ascii => Color.Tertiary,
+        DlsOptionDataType.DateTime => Color.Warning,
+        _ => Color.Default,
+    };
 
     private async Task ReadRowAsync(OptionRow row)
     {
@@ -306,8 +473,10 @@
             var result = await _accessor.ReadOptionAsync(row.Option, op.Token);
             if (result.IsSuccess)
             {
+                row.ValueBytes = result.Value;
                 row.ValueHex = ToHex(result.Value);
                 if (string.IsNullOrEmpty(row.EditHex)) row.EditHex = row.ValueHex;
+                if (string.IsNullOrEmpty(row.EditValue) && row.Decoded is { } d) row.EditValue = d;
             }
             else
             {
@@ -336,11 +505,29 @@
     {
         if (_accessor is null) return;
 
-        var bytes = FromHex(row.EditHex);
-        if (bytes is null)
+        byte[]? bytes;
+        if (row.CanTypeValue && row.UseTypedInput)
         {
-            Snackbar.Add("Value must be hex bytes (e.g. '0A 1F' or '0a1f').", Severity.Error);
-            return;
+            if (!long.TryParse(row.EditValue?.Trim(), out var value))
+            {
+                Snackbar.Add("Enter a whole number.", Severity.Error);
+                return;
+            }
+            bytes = DlsValueCodec.Encode(value, row.NumberType!.Value);
+            if (bytes is null)
+            {
+                Snackbar.Add("Value does not fit this option's type.", Severity.Error);
+                return;
+            }
+        }
+        else
+        {
+            bytes = FromHex(row.EditHex);
+            if (bytes is null)
+            {
+                Snackbar.Add("Value must be hex bytes (e.g. '0A 1F' or '0a1f').", Severity.Error);
+                return;
+            }
         }
         if (bytes.Length != row.Length)
         {
@@ -350,7 +537,7 @@
 
         var ok = await DialogService.ShowMessageBox(
             "Write to panel",
-            $"Write {bytes.Length} byte(s) to {row.Display}? This changes the panel's configuration.",
+            $"Write {ToHex(bytes)} ({bytes.Length} byte(s)) to {row.Display}? This changes the panel's configuration.",
             yesText: "Write", cancelText: "Cancel");
         if (ok != true) return;
 
@@ -364,6 +551,7 @@
             var result = await _accessor.WriteOptionAsync(row.Option, bytes, op.Token);
             if (result.IsSuccess)
             {
+                row.ValueBytes = bytes;
                 row.ValueHex = ToHex(bytes);
                 Snackbar.Add("Write acknowledged.", Severity.Success);
             }
@@ -468,23 +656,79 @@
 
     private sealed class OptionRow
     {
-        public OptionRow(OptionSectionMap option)
+        public OptionRow(OptionSectionMap option, IDlsOptionNaming naming, DlsOption? typed)
         {
             Option = option.Option;
             Length = option.Sections.Sum(s => s.Length);
-            Display = Describe(option.Option);
+            Display = naming.Describe(option.Option);
+            Code = DescribeCode(option.Option);
             Sections = string.Join("  ", option.Sections.Select(DescribeSection));
+            DataType = typed?.DataType;
+            NumberType = typed?.NumberType;
+            UseTypedInput = CanTypeValue;
         }
 
         public OptionId Option { get; }
         public int Length { get; }
         public string Display { get; }
+        public string Code { get; }
         public string Sections { get; }
+        public DlsOptionDataType? DataType { get; }
+        public DlsNumberType? NumberType { get; }
+
+        /// <summary>The DSC install's named choices for a selection option (value → name), when available; else null.</summary>
+        public IReadOnlyList<DlsSelectionChoice>? SelectionChoices { get; set; }
+
         public string? ValueHex { get; set; }
+        public byte[]? ValueBytes { get; set; }
         public string EditHex { get; set; } = "";
+        public string EditValue { get; set; } = "";
         public bool Busy { get; set; }
 
-        private static string Describe(OptionId id)
+        /// <summary>
+        /// Whether a value can be entered as a number (and encoded by its NumberType) rather than raw hex:
+        /// a numeric/selection option whose codec width matches the mapped section length.
+        /// </summary>
+        public bool CanTypeValue =>
+            NumberType is { } nt
+            && DataType is DlsOptionDataType.UInt or DlsOptionDataType.Selection or DlsOptionDataType.Function
+            && DlsValueCodec.ByteSize(nt) == Length;
+
+        /// <summary>When CanTypeValue, whether the write field takes a typed number (else raw hex).</summary>
+        public bool UseTypedInput { get; set; }
+
+        /// <summary>The last read value decoded per its NumberType, for numeric/selection options; else null.</summary>
+        public string? Decoded
+        {
+            get
+            {
+                if (ValueBytes is null || NumberType is not { } nt) return null;
+                if (DataType is not (DlsOptionDataType.UInt or DlsOptionDataType.Selection or DlsOptionDataType.Function))
+                    return null;
+                return DlsValueCodec.TryDecode(ValueBytes, nt, out var value) ? value.ToString() : null;
+            }
+        }
+
+        /// <summary>
+        /// The decoded value for display: the DSC choice name for a selection value when the label
+        /// source resolved one (shown with the raw value), otherwise the plain decoded number.
+        /// </summary>
+        public string? DecodedDisplay
+        {
+            get
+            {
+                var decoded = Decoded;
+                if (decoded is null) return null;
+                if (SelectionChoices is { Count: > 0 } choices && long.TryParse(decoded, out var v))
+                {
+                    var match = choices.FirstOrDefault(c => c.Value == v);
+                    if (match is not null) return $"{match.Label} ({v})";
+                }
+                return decoded;
+            }
+        }
+
+        private static string DescribeCode(OptionId id)
         {
             var sb = new System.Text.StringBuilder();
             sb.Append("C").Append(id.CategoryId);

@@ -65,10 +65,15 @@ public sealed class DlsDevice
 /// </summary>
 internal static class DlsDeviceReader
 {
-    public static DlsDevice Parse(byte[] data)
-    {
-        var reader = new FastSerializationReader(data);
+    public static DlsDevice Parse(byte[] data) => ReadDevice(new FastSerializationReader(data));
 
+    /// <summary>
+    /// Read the device header and settings from an already-constructed reader, leaving the reader
+    /// positioned immediately after the settings dictionary (at the start of the template/option
+    /// graph). Shared with <c>DlsDeviceOptionsReader</c>, which continues into the option list.
+    /// </summary>
+    internal static DlsDevice ReadDevice(FastSerializationReader reader)
+    {
         ushort version = reader.ReadUInt16();
         reader.SerializationVersion = version;
         reader.SerializationFileVersion = Encoding.ASCII.GetString(reader.ReadByteArray() ?? Array.Empty<byte>());

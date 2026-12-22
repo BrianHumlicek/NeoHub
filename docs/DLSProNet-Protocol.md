@@ -399,6 +399,49 @@ NeoHub: [`SectionNumberId`](../NeoHub/TLink/DLSProNet/SectionNumberId.cs) (range
 [`SectionNumberReadWrite`](../NeoHub/TLink/DLSProNet/SectionNumberReadWrite.cs) (instruction layer),
 [`DlsOptionAccessor`](../NeoHub/TLink/DLSProNet/DlsOptionAccessor.cs) (option ↔ sections, transport).
 
+### Option catalog: the device archive (`.com.vin`)
+
+What an option *means* — its placement on the wire and its data type — is not on the wire at
+all; it comes from the DLS client's per-model **device archive** (`{TypeID:X4}_{VerID:X2}{Variant}.com.vin`),
+a blob in the "optimized" binary serializer format (Simon Hewitt's `SerializationReader`, ported
+read-only as [`FastSerializationReader`](../NeoHub/TLink/DLSProNet/FastSerializationReader.cs)).
+Two parts of the archive matter:
+
+* The **section-number map** (`.sec.bin`, named by the archive's settings) gives, per option, the
+  section number(s), length and mask — the read/write placement
+  ([`DlsOptionMap`](../NeoHub/TLink/DLSProNet/DlsOptionMap.cs)).
+* The **option graph** in the `.com.vin` itself gives, per option, its **data type** (bool /
+  unsigned number / selection / string / binary / date-time / function)
+  ([`DlsDeviceOptions`](../NeoHub/TLink/DLSProNet/DlsDeviceOptions.cs)).
+
+Both store the option's identity as the **same `OptionID`** (a flags byte — `0x01` categoryIndex,
+`0x04` typeIndex, `0x10` type2Id+type2Index, `0x40` partitionIndex — then the present fields as
+optimized `UInt16`s; categoryID and typeID always present), so the two **join by `OptionId`** to
+give each mapped section both its wire placement and its type. One `ReadOptionId`
+([in `DlsOptionMap`](../NeoHub/TLink/DLSProNet/DlsOptionMap.cs)) serves both readers.
+
+Reading the option graph means continuing past the settings dictionary (where `DlsDevice` stops)
+through template/index tables into the DeviceOption list; a `DeviceOptionType` byte tags each
+record's subtype, and only the `OptionID` + type are kept (value fields are advanced past). A few
+record subtypes carry awkward payloads the reader must step over without materializing: an
+optimized `DateTime`, a `Dictionary<int,string>` lookup table, and — for a string option whose
+`MixedEncoding` setting list was written in the serializer's `ObjectArray` form — a
+**BinaryFormatter / MS-NRBF** blob (read-only, no type is loaded and no code runs; see
+`SkipBinaryFormatterObject`). This reader is validated to parse every `.com.vin` in the DLS 1.71
+catalog to the end of its option list.
+
+**Labels and selection-choice names are a separate, proprietary layer** (option → display name,
+selection value → choice name, grouping) that lives in the DLS client's **SQLite database**, not in
+the `.com.vin`/`.map.bin` catalog files. The DLS DAL resolves them with SQL (verified against a real
+DB): `tblOption` maps an option's identity (`fldACategoryID, fldCategoryIndex, fldATypeID,
+fldTypeIndex, fldAType2ID, fldType2Index, fldPartitionIndex` — i.e. an `OptionId`) to a
+`fldOptionSelectionTypeID`; `tblDeviceOptionSelectionTypeList`, keyed by
+`(fldOptionSelectionTypeID, fldADeviceID)`, maps a stored value (`fldSelectionIndex`) to a base phrase
+id; and `tblBasePhrases` / `tblTranslatedPhrases` give the text as `COALESCE(translated, base)` for the
+language. Choice sets are per-device. NeoHub reads structural names from bundled enum tables and reads
+choice names from the user's own install at runtime (never redistributed): see the label reader
+under Confirmed below.
+
 ---
 
 ## Worked examples
@@ -485,16 +528,72 @@ Both sit under the shared TLink link layer and reuse the same AES-ECB primitive 
 * Option **reads** from both stores — panel (tunneled `0xF1`) and communicator (direct `0xE009`).
 * Section-number range-collection request grammar and the masked write-buffer grammar
   (the write grammar is confirmed from the logs; see below for the hardware caveat).
+* **Option data types from the `.com.vin` option graph** — the archive's DeviceOption list is
+  decoded to `OptionId → data type` and joined to the section-number map; validated against every
+  `.com.vin` in the DLS 1.71 catalog (byte-for-byte to a reference parser). Structural names
+  (category/type, enum value sets) come from bundled enum tables. See the option-catalog section.
+* **Numeric value codec** — a numeric/selection option's `NumberType` (width, endianness, ANSI-digit
+  encoding) is captured from its option record, and `DlsValueCodec` decodes/encodes a value to and
+  from its section bytes, re-expressing the DLS client's `GetByteValue`/`SetByteValue`. The `/dls`
+  page shows the decoded value beside the raw hex on a read, and the write box takes either a typed
+  number (encoded by the codec) or raw hex, toggled per row; the confirm dialog shows the exact bytes.
+  A typed write is offered only when the codec's width matches the mapped section length.
+* **Selection-choice names (reader)** — read from the user's own DLS install's **SQLite database**
+  (DSC proprietary; never bundled or redistributed) by `DlsSqliteLabelSource` in the DLS library,
+  behind `IDlsLabelSource`. Opened strictly read-only. The chain is **verified against a real DLS DB**
+  (`dlspronet_fresh.db`): `OptionId` (all seven key fields, a null index matching `0`) →
+  `tblOption.fldOptionSelectionTypeID` (unique per OptionId; NULL for non-selection options) →
+  `(fldOptionSelectionTypeID, fldADeviceID)` in `tblDeviceOptionSelectionTypeList` → `fldSelectionIndex`
+  (the stored value) + `fldABasePhraseID` → `COALESCE(tblTranslatedPhrases.fldTranslatedPhrase` for the
+  configured `fldALanguageID`, `tblBasePhrases.fldBasePhrase)`. **Choices are per-device**, so the reader
+  is scoped to the resolved `DlsArchiveEntry`. Its `fldADeviceID` is a deterministic identity match in
+  `tblDevice` on `(fldDeviceTypeID, fldDeviceVersionID, fldDeviceVariant)` — which equal the archive's
+  `DeviceTypeId`, `DeviceVersionId` (the version byte, shown in the file name in hex: `0158_11` → 0x11 =
+  17 = v1.1) and `DeviceVariant`. The variant corresponds to a `(fldDeviceMarketID, fldDeviceApprovalID)`
+  pair, and a connected panel reports exactly `DeviceType` / `SoftwareVersion` / `MarketID` / `ApprovalID`
+  in its `DeviceHeader`, so a live panel selects the same row with no guessing (this is why DLS never
+  prompts the installer to pick a device). A version with no row of its own falls back, by a defined
+  order, to the newest same-type, same-variant row at or below it. Configure `DLSProNet:LabelDbPath` (and optionally
+  `DLSProNet:LabelLanguageId`); with none set, the seam is the empty `NullDlsLabelSource` and the page
+  shows structural names only. `255`/`65535` is the free-form sentinel (not a named choice). `tblOption`
+  carries no label phrase id, so there is no per-option DSC label — the option name stays the bundled
+  structural name; the device itself does have a display name (`tblDevice.fldABasePhraseID`).
+* **Import from DLS (standalone operation)** — the Installer Console can copy a DLS install's device
+  data into NeoHub's own store so the install is no longer needed. `DlsSnapshotImporter` reads the live
+  sources through the same seams (`IDlsArchiveIndex` + `IDlsLabelSource`) and writes NeoHub's own store
+  into `persist/dls-import/` in the user data directory (never shipped; the imported text is the user's
+  own copyrighted data). The store is **content-addressed, de-duplicated and gzipped**:
+    * `index.json` — one `DeviceEntry` per device: its identity, its display name, and a SHA-256
+      `payloadRef`.
+    * `blobs/<sha>.json.gz` — one gzipped `DevicePayload` per *distinct* content: command codes, the
+      section-number map (each option's mapped sections/masks), the typed option graph, and the
+      per-option selection choices, kept as separate faithful lists. A model's market/approval variants
+      share one `.sec.bin` and one firmware version, so their payloads are byte-identical and collapse to
+      a single blob. Resolving a device is one hop: entry identity → `payloadRef` → blob.
+
+  `SnapshotArchiveIndex` / `SnapshotLabelSource` reconstruct the TLink `DlsOptionMap` / `DlsDeviceOptions`
+  / choices from a blob (cached by hash); `CompositeArchiveIndex` / `CompositeLabelSource` serve the store
+  once it has data and the live install otherwise (switch re-checked per call, so importing takes effect
+  without a restart). A re-import clears the folder and rewrites it. New firmware/devices just add archive
+  files and `tblDevice` rows, so a re-import stays correct — the device-identity key is unchanged.
+  Measured on the `DLS IV` install: 236 devices → **~25 MB** (146 unique blobs), versus ~893 MB for the
+  earlier one-fat-file-per-device format.
+
+  This store folder is also the **bundle format** for a prebuilt catalog: a fork can ship it, or a host
+  can serve it and NeoHub download it into the data dir (content-addressing lets separate bundles share
+  blobs). A bundled or remote source would plug in behind the composite; only the format and that seam
+  exist today, not the download/ship path. (The earlier string-keyed `ICatalogSource` / `BundledCatalogSource`
+  catalog seam was on an incompatible, unconsumed model and has been retired in favour of this store.)
 
 **Open / not yet confirmed:**
 
 * **Write (download) on real hardware** — the write path is implemented and unit-tested and
   the wire grammar is decoded from the logs, but no write has been sent to a real panel. Verify
   with a safe round-trip (read, write the same value, re-read) before trusting a config change.
-* **Labeled / typed option layer** — reads currently return raw bytes keyed by numeric option
-  ID. The option-ID → label, grouping, and value transforms (bit/byte/substitute) come from the
-  device catalog + translation strings, which are **DSC proprietary**: NeoHub must read them
-  from the user's own install at runtime and must not redistribute the label text.
+* **Choice sets against a real install, over the wire** — the reader and its device-identity match are
+  verified against a real DLS database, but no end-to-end read has been driven from a live panel whose
+  `DeviceHeader` supplies the identity. Confirm that a connected panel's reported `DeviceType` /
+  `SoftwareVersion` / `MarketID` / `ApprovalID` select the expected `tblDevice` row on real hardware.
 * **Module auto-detect** — the bridged modules (panel + communicator + keypads) can be
   enumerated from the connected device's module table; NeoHub currently selects an archive
   manually / by connected-device type.
@@ -518,7 +617,10 @@ Both sit under the shared TLink link layer and reuse the same AES-ECB primitive 
   [`SectionNumberReadWrite`](../NeoHub/TLink/DLSProNet/SectionNumberReadWrite.cs),
   [`DlsOptionAccessor`](../NeoHub/TLink/DLSProNet/DlsOptionAccessor.cs),
   [`DlsOptionMap`](../NeoHub/TLink/DLSProNet/DlsOptionMap.cs),
-  [`DlsDevice`](../NeoHub/TLink/DLSProNet/DlsDevice.cs)).
+  [`DlsDevice`](../NeoHub/TLink/DLSProNet/DlsDevice.cs),
+  [`DlsDeviceOptions`](../NeoHub/TLink/DLSProNet/DlsDeviceOptions.cs),
+  [`DlsValueCodec`](../NeoHub/TLink/DLSProNet/DlsValueCodec.cs),
+  [`FastSerializationReader`](../NeoHub/TLink/DLSProNet/FastSerializationReader.cs)).
 * Public client API: [`DLSProNetClient`](../NeoHub/TLink/DLSProNet/DLSProNetClient.cs).
 * Companion spec: [`TLink-ITv2-Protocol.md`](TLink-ITv2-Protocol.md).
 * DLS client assemblies (static reference, not redistributed):
@@ -529,3 +631,26 @@ Both sit under the shared TLink link layer and reuse the same AES-ECB primitive 
   (`NetworkedDLSPRONETInstructionHelper`, `ReceiveInitialHeader`),
   `Tyco.TSP.DeviceOptions` (`BCDEncoding`, `HeaderValidation`),
   `Tyco.TSP.COMMON` (`GenerateBytes`, log writer).
+
+## Installer Console: feature and assembly layout
+
+The NeoHub feature built on this protocol is the **Installer Console** (route `/installer-console`) —
+NeoHub's own NEO-installer tool, not a DLS clone. Protocol and technical terms keep their real names
+(`DLSProNet`, section numbers, `OptionId`, the value codec); only the code that reads DSC's
+**copyrighted labels and parameter data** from a preexisting DLS install is isolated in its own
+assembly, so NeoHub never bundles or redistributes that data.
+
+* `DSC.TLink` — the wire SDK: transport, crypto, session/instruction layer, section-number read/write,
+  option map/graph parsers, value codec. All communication lives here.
+* `NeoHub.InstallerConsole.Abstractions` — the data-source seam NeoHub depends on:
+  [`IDlsArchiveIndex`](../NeoHub/InstallerConsole.Abstractions/IDlsArchiveIndex.cs) and the
+  catalog-source contracts ([`ICatalogSource`](../NeoHub/InstallerConsole.Abstractions/ICatalogSource.cs),
+  [`IParameterCatalog`](../NeoHub/InstallerConsole.Abstractions/IParameterCatalog.cs)).
+* `NeoHub.InstallerConsole.Dls` — the only assembly that reads a DLS install's copyrighted data:
+  [`DlsArchiveIndex`](../NeoHub/Dls/DlsArchiveIndex.cs) (the Archive folder) and
+  [`DlsSqliteLabelSource`](../NeoHub/Dls/DlsSqliteLabelSource.cs) (the install's SQLite label store,
+  behind `IDlsLabelSource`). Read at runtime from the user's own install, never shipped.
+  (`DlsInstallCatalogSource` is a dormant stub on the older string-keyed `ICatalogSource` seam.)
+* `NeoHub` — the app: the Installer Console UI plus its own shippable data (the bundled structural
+  naming `DlsOptionNaming` + `Catalogs/Dls/*.json`, and `BundledCatalogSource`). It references the
+  abstractions; only its composition root names the DLS reader assembly.

@@ -240,7 +240,10 @@ internal static class DlsOptionMapReader
         return new OptionSectionMap { Option = option, Sections = mapped };
     }
 
-    private static OptionId ReadOptionId(FastSerializationReader reader)
+    // Shared with the .com.vin option-graph reader (DlsDeviceOptionsReader): the option graph and
+    // the section-number map store OptionId with the identical flags-byte layout, so they join by
+    // OptionId. One source of truth keeps the two readers byte-identical.
+    internal static OptionId ReadOptionId(FastSerializationReader reader)
     {
         byte flags = reader.ReadByte();
         ushort categoryId = reader.ReadOptimizedUInt16();

@@ -1,0 +1,249 @@
+using DSC.TLink.DLSProNet;
+
+namespace NeoHub.Services.DLSProNet.Standalone;
+
+// The on-disk, re-expressed form of a DLS install's device data, written by the "import from DLS"
+// feature into the user's own data directory. It is NeoHub's own format — not a DSC file format — and
+// it is also the shape a prebuilt catalog would ship or be served in (see SnapshotStore). The store has
+// two parts:
+//
+//   index.json            one DeviceEntry per device: its identity (so a connected panel's header
+//                         resolves to it), its display name, and a content hash (PayloadRef) of its
+//                         option data.
+//   blobs/<sha>.json.gz   one DevicePayload per *distinct* content, gzipped and named by its SHA-256.
+//                         A model's market/approval variants share one .sec.bin and one firmware
+//                         version, so their payloads are byte-identical and collapse to a single blob.
+//
+// A DevicePayload holds everything needed to drive the Installer Console (and live panel reads/writes)
+// with the DLS install gone: the section-number command codes + each option's mapped sections, the
+// typed option graph (each option's data type / value codec), and the per-option selection choices.
+// Map, graph and choices are kept as separate faithful lists (not merged) so the TLink objects
+// reconstruct exactly; gzip already collapses the repeated option-id bytes that a merge would remove.
+//
+// The label text in a payload, and the device display name in an entry, are the user's own imported
+// copyrighted data, which is why the store lives in the user data directory and NeoHub ships none of
+// it. DTOs are deliberately independent of the TLink record shapes, so the on-disk format does not move
+// when those records change.
+
+internal sealed class SnapshotIndex
+{
+    /// <summary>The current on-disk layout version. Readers accept only this; a re-import rewrites.</summary>
+    public const int CurrentSchemaVersion = 2;
+
+    public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+    public List<DeviceEntry> Devices { get; set; } = new();
+}
+
+internal sealed class DeviceEntry
+{
+    public string FileName { get; set; } = "";
+    public ushort DeviceTypeId { get; set; }
+    public byte DeviceVersionId { get; set; }
+    public string DeviceVariant { get; set; } = "";
+    public string DeviceType { get; set; } = "";
+    public string DeviceVersion { get; set; } = "";
+    public string DeviceProtocol { get; set; } = "";
+    public string? SectionNumberMapName { get; set; }
+    public string? AddressMapName { get; set; }
+    public string? SectionsFileName { get; set; }
+
+    /// <summary>The device's display name from the DLS label store, when available.</summary>
+    public string? Label { get; set; }
+
+    /// <summary>SHA-256 (lower-case hex) of this device's payload blob; the key into blobs/.</summary>
+    public string PayloadRef { get; set; } = "";
+}
+
+internal sealed class DevicePayload
+{
+    public SnapshotCommands Commands { get; set; } = new();
+    public List<SnapshotMappedOption> Map { get; set; } = new();
+    public List<SnapshotOption> Graph { get; set; } = new();
+    public List<SnapshotChoiceSet> Choices { get; set; } = new();
+}
+
+internal sealed class SnapshotCommands
+{
+    public ushort Upload { get; set; }
+    public ushort Download { get; set; }
+    public ushort DataResponse { get; set; }
+    public ushort IsDefault { get; set; }
+    public ushort ResetToDefault { get; set; }
+    public ushort IsDefaultResponse { get; set; }
+}
+
+internal sealed class SnapshotMappedOption
+{
+    public SnapshotOptionId Option { get; set; } = new();
+    public List<SnapshotSection> Sections { get; set; } = new();
+}
+
+internal sealed class SnapshotSection
+{
+    public List<ushort> SectionNumbers { get; set; } = new();
+    public byte Index { get; set; }
+    public byte ModuleNumber { get; set; }
+    public bool Virtual { get; set; }
+    public List<byte> SubSectionLengths { get; set; } = new();
+    public byte Length { get; set; }
+    public List<byte>? Mask { get; set; }
+}
+
+internal sealed class SnapshotOption
+{
+    public SnapshotOptionId Option { get; set; } = new();
+    public DlsOptionDataType DataType { get; set; }
+    public DlsNumberType? NumberType { get; set; }
+}
+
+internal sealed class SnapshotChoiceSet
+{
+    public SnapshotOptionId Option { get; set; } = new();
+    public List<SnapshotChoice> Values { get; set; } = new();
+}
+
+internal sealed class SnapshotChoice
+{
+    public long Value { get; set; }
+    public string Label { get; set; } = "";
+}
+
+/// <summary>A compact serialized <see cref="OptionId"/> (absent optional parts are null).</summary>
+internal sealed class SnapshotOptionId
+{
+    public ushort C { get; set; }
+    public ushort? Ci { get; set; }
+    public ushort T { get; set; }
+    public ushort? Ti { get; set; }
+    public ushort? T2 { get; set; }
+    public ushort? T2i { get; set; }
+    public ushort? Pi { get; set; }
+}
+
+/// <summary>Identity key for a device: its archive type id, version byte, and variant.</summary>
+internal readonly record struct DeviceKey(ushort Type, byte Version, string Variant);
+
+/// <summary>Maps between the TLink types and the serializable snapshot DTOs.</summary>
+internal static class SnapshotMapping
+{
+    public static DeviceKey KeyOf(DeviceEntry e) => new(e.DeviceTypeId, e.DeviceVersionId, e.DeviceVariant ?? "");
+    public static DeviceKey KeyOf(DlsArchiveEntry e) => new(e.DeviceTypeId, e.DeviceVersionId, e.DeviceVariant ?? "");
+
+    public static SnapshotOptionId ToDto(OptionId o) => new()
+    {
+        C = o.CategoryId,
+        Ci = o.CategoryIndex,
+        T = o.TypeId,
+        Ti = o.TypeIndex,
+        T2 = o.Type2Id,
+        T2i = o.Type2Index,
+        Pi = o.PartitionIndex,
+    };
+
+    public static OptionId FromDto(SnapshotOptionId d) => new()
+    {
+        CategoryId = d.C,
+        CategoryIndex = d.Ci,
+        TypeId = d.T,
+        TypeIndex = d.Ti,
+        Type2Id = d.T2,
+        Type2Index = d.T2i,
+        PartitionIndex = d.Pi,
+    };
+
+    public static DlsArchiveEntry ToEntry(DeviceEntry d) => new()
+    {
+        FileName = d.FileName,
+        // No per-device file any more; keep a stable informational marker. Resolution is by identity.
+        FilePath = $"snapshot:{d.PayloadRef}",
+        DeviceTypeId = d.DeviceTypeId,
+        DeviceVersionId = d.DeviceVersionId,
+        DeviceVariant = d.DeviceVariant,
+        DeviceType = d.DeviceType,
+        DeviceVersion = d.DeviceVersion,
+        DeviceProtocol = d.DeviceProtocol,
+        SectionNumberMapName = d.SectionNumberMapName,
+        AddressMapName = d.AddressMapName,
+        SectionsFileName = d.SectionsFileName,
+    };
+
+    public static DeviceEntry ToDeviceEntry(DlsArchiveEntry e, string? label, string payloadRef) => new()
+    {
+        FileName = e.FileName,
+        DeviceTypeId = e.DeviceTypeId,
+        DeviceVersionId = e.DeviceVersionId,
+        DeviceVariant = e.DeviceVariant,
+        DeviceType = e.DeviceType,
+        DeviceVersion = e.DeviceVersion,
+        DeviceProtocol = e.DeviceProtocol,
+        SectionNumberMapName = e.SectionNumberMapName,
+        AddressMapName = e.AddressMapName,
+        SectionsFileName = e.SectionsFileName,
+        Label = label,
+        PayloadRef = payloadRef,
+    };
+
+    public static SnapshotCommands ToCommands(DlsOptionMap map) => new()
+    {
+        Upload = map.UploadCommand,
+        Download = map.DownloadCommand,
+        DataResponse = map.DataResponseCommand,
+        IsDefault = map.IsDefaultCommand,
+        ResetToDefault = map.ResetToDefaultCommand,
+        IsDefaultResponse = map.IsDefaultResponseCommand,
+    };
+
+    public static List<SnapshotMappedOption> ToMapOptions(DlsOptionMap map) =>
+        map.Options.Select(o => new SnapshotMappedOption
+        {
+            Option = ToDto(o.Option),
+            Sections = o.Sections.Select(ToDto).ToList(),
+        }).ToList();
+
+    public static DlsOptionMap ToOptionMap(DevicePayload p) => new()
+    {
+        UploadCommand = p.Commands.Upload,
+        DownloadCommand = p.Commands.Download,
+        DataResponseCommand = p.Commands.DataResponse,
+        IsDefaultCommand = p.Commands.IsDefault,
+        ResetToDefaultCommand = p.Commands.ResetToDefault,
+        IsDefaultResponseCommand = p.Commands.IsDefaultResponse,
+        Options = p.Map.Select(o => new OptionSectionMap
+        {
+            Option = FromDto(o.Option),
+            Sections = o.Sections.Select(FromDto).ToList(),
+        }).ToList(),
+    };
+
+    private static SnapshotSection ToDto(MappedSection s) => new()
+    {
+        SectionNumbers = s.SectionNumbers.ToList(),
+        Index = s.Index,
+        ModuleNumber = s.ModuleNumber,
+        Virtual = s.Virtual,
+        SubSectionLengths = s.SubSectionLengths.ToList(),
+        Length = s.Length,
+        Mask = s.Mask?.ToList(),
+    };
+
+    private static MappedSection FromDto(SnapshotSection s) => new()
+    {
+        SectionNumbers = s.SectionNumbers,
+        Index = s.Index,
+        ModuleNumber = s.ModuleNumber,
+        Virtual = s.Virtual,
+        SubSectionLengths = s.SubSectionLengths,
+        Length = s.Length,
+        Mask = s.Mask,
+    };
+
+    public static DlsDeviceOptions ToDeviceOptions(IEnumerable<SnapshotOption> graph) => new()
+    {
+        Options = graph.Select(o => new DlsOption
+        {
+            Option = FromDto(o.Option),
+            DataType = o.DataType,
+            NumberType = o.NumberType,
+        }).ToList(),
+    };
+}

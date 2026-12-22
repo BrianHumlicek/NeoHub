@@ -21,11 +21,13 @@
     <Content Update="Catalogs\**\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\InstallerConsole.Abstractions\NeoHub.InstallerConsole.Abstractions.csproj" />
+    <ProjectReference Include="..\Dls\NeoHub.InstallerConsole.Dls.csproj" />
+  </ItemGroup>
+
   <Target Name="StampBuildInfo" BeforeTargets="CoreCompile">
-    <Exec Command="git rev-parse HEAD"
-          ConsoleToMSBuild="true"
-          IgnoreExitCode="true"
-          Condition="'$(GITHUB_SHA)' == '' and Exists('$(MSBuildProjectDirectory)\.git')">
+    <Exec Command="git rev-parse HEAD" ConsoleToMSBuild="true" IgnoreExitCode="true" Condition="'$(GITHUB_SHA)' == '' and Exists('$(MSBuildProjectDirectory)\.git')">
       <Output TaskParameter="ConsoleOutput" PropertyName="CommitHashFromGit" />
     </Exec>
 
@@ -50,8 +52,8 @@
       <BuildInfoLines Include="namespace NeoHub%3B" />
       <BuildInfoLines Include="internal static class BuildInfo" />
       <BuildInfoLines Include="{" />
-      <BuildInfoLines Include='    public const string GitCommit = "$(CommitHash)"%3B' />
-      <BuildInfoLines Include='    public const string BuildNumber = "$(BuildNumber)"%3B' />
+      <BuildInfoLines Include="    public const string GitCommit = &quot;$(CommitHash)&quot;%3B" />
+      <BuildInfoLines Include="    public const string BuildNumber = &quot;$(BuildNumber)&quot;%3B" />
       <BuildInfoLines Include="    public static readonly DateTime BuildTimeUtc = new($(BuildYear), $(BuildMonth), $(BuildDay), $(BuildHour), $(BuildMinute), 0, DateTimeKind.Utc)%3B" />
       <BuildInfoLines Include="}" />
     </ItemGroup>
