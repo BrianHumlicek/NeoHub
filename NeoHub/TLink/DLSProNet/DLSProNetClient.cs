@@ -85,9 +85,18 @@ public static class DLSProNetClient
                 var online = await sessionResult.Value.BringOnlineAsync(ct);
                 var logger = loggerFactory.CreateLogger<DlsPanelSession>();
                 if (online.IsSuccess)
+                {
                     logger.LogInformation(
                         "DLSProNet device online; handshake returned device type 0x{DeviceType}",
                         online.Value.DeviceType.ToString("X4"));
+                    // Prime the link before the caller's first (tunnelled) panel read — see
+                    // PrimeAfterOnlineAsync. Best-effort: a failure must not drop a usable connection.
+                    var prime = await sessionResult.Value.PrimeAfterOnlineAsync(ct);
+                    if (prime.IsFailure)
+                        logger.LogDebug(
+                            "DLSProNet post-online prime read failed (continuing): {Error}",
+                            prime.Error!.Value.Message);
+                }
                 else
                     logger.LogWarning(
                         "DLSProNet online handshake did not complete ({Error}); the panel may ignore reads until the device is online",

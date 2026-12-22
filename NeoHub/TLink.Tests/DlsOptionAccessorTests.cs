@@ -65,6 +65,8 @@ public class DlsOptionAccessorTests
         public Task<Result<DLSProNetInstruction>> NopAsync(
             DlsOptionTransport transport = DlsOptionTransport.PanelTunnel, CancellationToken ct = default) =>
             throw new NotSupportedException();
+        public Task<Result> PrimeAfterOnlineAsync(CancellationToken ct = default) =>
+            throw new NotSupportedException();
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 

@@ -72,4 +72,15 @@ internal interface IDLSProNetSession : IAsyncDisposable
     /// </summary>
     Task<Result<DLSProNetInstruction>> NopAsync(
         DlsOptionTransport transport = DlsOptionTransport.PanelTunnel, CancellationToken ct = default);
+
+    /// <summary>
+    /// Prime the link after going online, before any tunnelled panel read. On real hardware the
+    /// panel closes the socket (no reply) when a tunnelled short-legacy 0xF1 read is the very first
+    /// post-online command for certain sections; the identical read succeeds once any direct
+    /// communicator exchange has run first. The genuine DLS client never hits this because it sends a
+    /// post-online preamble to the IP communicator first. Best-effort: a failure here must not fail
+    /// the connection. See <see cref="DLSProNetSession.PrimeAfterOnlineAsync"/> for the caveat that
+    /// this deviates from DLS's preamble (a direct read, not DLS's access-code write).
+    /// </summary>
+    Task<Result> PrimeAfterOnlineAsync(CancellationToken ct = default);
 }

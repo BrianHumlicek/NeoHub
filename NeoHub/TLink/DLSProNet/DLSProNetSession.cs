@@ -470,6 +470,32 @@ internal sealed class DLSProNetSession : IDLSProNetSession
         }
     }
 
+    // The post-online prime read: the directly-connected IP communicator's own option store,
+    // command 0xE009 (upload), reading the IP-module firmware-version sections 0x03DB and 0x03DE.
+    // These bytes are exactly the read the genuine DLS client issues post-online (decrypted ground
+    // truth: direct frame 00-0B-E0-09-00-03-DB-02-03-DE-02-02-B7; data = range{0x03DB} +
+    // range{0x03DE,count=2}, leading 0x00 is the first range's flags). Read-only — writes nothing.
+    private const ushort CommunicatorPrimeReadCommand = 0xE009;
+    private static readonly byte[] PostOnlinePrimeReadData = { 0x00, 0x03, 0xDB, 0x02, 0x03, 0xDE, 0x02 };
+
+    public async Task<Result> PrimeAfterOnlineAsync(CancellationToken ct = default)
+    {
+        // Why this exists: on real hardware the panel CLOSES the socket (3 ms, no reply) when a
+        // tunnelled short-legacy 0xF1 read is the very FIRST post-online command for certain sections;
+        // the byte-identical read succeeds once any direct communicator exchange has primed the link.
+        // We send a benign, read-only DIRECT 0xE009 communicator read here to do that priming.
+        //
+        // CAVEAT (Brian, 2026-12-22): this deliberately DEVIATES from the known DLS pattern. The genuine
+        // DLS post-online preamble is a direct E00A access-code WRITE (CAFE), not a read; a read may be
+        // enough, but the write could turn out to be required for reasons not yet understood. If a first
+        // tunnelled panel read still drops the socket on hardware, replace this prime with the faithful
+        // E00A access-code write (DlsConsoleFrame.BuildDirect(0xE00A, body) sent direct; see the
+        // dlspronet-console-session-layer memory and FOUND.md UPDATE 6 for the exact bytes).
+        var prime = new DLSProNetInstruction(CommunicatorPrimeReadCommand, PostOnlinePrimeReadData);
+        var reply = await SendDirectCommandAsync(prime, ct);
+        return reply.IsSuccess ? Result.Ok() : Result.Fail(reply.Error!.Value);
+    }
+
     public Task<Result<DLSProNetInstruction>> NopAsync(
         DlsOptionTransport transport = DlsOptionTransport.PanelTunnel, CancellationToken ct = default)
     {

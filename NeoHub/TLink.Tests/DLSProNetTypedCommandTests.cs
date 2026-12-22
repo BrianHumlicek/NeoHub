@@ -121,6 +121,26 @@ public class DLSProNetTypedCommandTests
     }
 
     [Fact]
+    public async Task PrimeAfterOnline_sends_a_direct_communicator_read()
+    {
+        // The post-online prime is a read-only direct 0xE009 communicator read. Feeding a bare direct
+        // reply (0x0020 data response) and getting success proves it went out as a direct frame — had
+        // it tunnelled, it would expect a 0x0003 relay reply and fail to parse this one.
+        var dataResponse = new DLSProNetInstruction(0x0020, new byte[] { 0x01, 0x02, 0x03, 0x04 });
+        var inbound = CleartextHeaderWire().Concat(EncryptedDirectReplyWire(dataResponse)).ToArray();
+        var pipe = TestDuplexPipe.WithInbound(inbound);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var createResult = await DLSProNetSession.CreateAsync(pipe, NullLoggerFactory.Instance, ct: cts.Token);
+        Assert.True(createResult.IsSuccess, createResult.IsFailure ? createResult.Error!.Value.ToString() : null);
+        await using var session = createResult.Value;
+
+        var result = await session.PrimeAfterOnlineAsync(cts.Token);
+
+        Assert.True(result.IsSuccess, result.IsFailure ? result.Error!.Value.ToString() : null);
+    }
+
+    [Fact]
     public async Task SendCommand_surfaces_error_response_as_failure()
     {
         var error = new DLSProNetInstruction(DLSProNetCommand.ErrorData, new byte[] { 6 });
