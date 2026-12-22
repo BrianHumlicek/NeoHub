@@ -188,18 +188,41 @@
                     </TemplateColumn>
                     <PropertyColumn Property="x => x.Sections" Title="Sections" />
                     <PropertyColumn Property="x => x.Length" Title="Len" />
-                    <TemplateColumn Title="Value (hex)">
+                    <TemplateColumn Title="Value">
                         <CellTemplate>
                             <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
                                 <MudIconButton Icon="@Icons.Material.Filled.Download" Size="Size.Small"
                                                Disabled="@context.Item.Busy"
                                                OnClick="@(() => ReadRowAsync(context.Item))" />
-                                <MudText Typo="Typo.body2" Style="font-family:monospace;">
-                                    @(context.Item.ValueHex ?? "—")
-                                </MudText>
-                                @if (context.Item.DecodedDisplay is { } decoded)
+                                @if (context.Item.DataType is DlsOptionDataType.Ascii)
                                 {
-                                    <MudText Typo="Typo.caption" Class="mud-text-secondary">= @decoded</MudText>
+                                    @* A string field shows its decoded text, never raw bytes — the bytes are in the logs. *@
+                                    @if (context.Item.ValueBytes is null)
+                                    {
+                                        <MudText Typo="Typo.body2" Class="mud-text-secondary">—</MudText>
+                                    }
+                                    else if (context.Item.DecodedText is { } t)
+                                    {
+                                        <MudText Typo="Typo.body2">@(t.Length == 0 ? "(empty)" : t)</MudText>
+                                    }
+                                    else if (context.Item.Encoding is null)
+                                    {
+                                        <MudText Typo="Typo.caption" Class="mud-text-secondary">re-import from DLS to decode</MudText>
+                                    }
+                                    else
+                                    {
+                                        <MudText Typo="Typo.caption" Class="mud-text-secondary">not decoded</MudText>
+                                    }
+                                }
+                                else
+                                {
+                                    <MudText Typo="Typo.body2" Style="font-family:monospace;">
+                                        @(context.Item.ValueHex ?? "—")
+                                    </MudText>
+                                    @if (context.Item.DecodedDisplay is { } decoded)
+                                    {
+                                        <MudText Typo="Typo.caption" Class="mud-text-secondary">= @decoded</MudText>
+                                    }
                                 }
                             </MudStack>
                         </CellTemplate>
@@ -207,23 +230,41 @@
                     <TemplateColumn Title="Write">
                         <CellTemplate>
                             <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
-                                @if (context.Item.CanTypeValue && context.Item.UseTypedInput)
+                                @if (context.Item.DataType is DlsOptionDataType.Ascii)
                                 {
-                                    <MudTextField T="string" @bind-Value="context.Item.EditValue" Margin="Margin.Dense"
-                                                  Variant="Variant.Outlined" Placeholder="@(context.Item.IsTextTypeable ? "text" : "number")"
-                                                  Style="min-width:120px;" />
+                                    @* String field: write as text when its encoding round-trips, else the
+                                       raw-hex fallback for an encoding we can't yet encode. No byte/hex toggle. *@
+                                    @if (context.Item.IsTextTypeable)
+                                    {
+                                        <MudTextField T="string" @bind-Value="context.Item.EditValue" Margin="Margin.Dense"
+                                                      Variant="Variant.Outlined" Placeholder="text" Style="min-width:120px;" />
+                                    }
+                                    else
+                                    {
+                                        <MudTextField T="string" @bind-Value="context.Item.EditHex" Margin="Margin.Dense"
+                                                      Variant="Variant.Outlined" Placeholder="hex"
+                                                      Style="min-width:120px; font-family:monospace;" />
+                                    }
                                 }
                                 else
                                 {
-                                    <MudTextField T="string" @bind-Value="context.Item.EditHex" Margin="Margin.Dense"
-                                                  Variant="Variant.Outlined" Placeholder="hex"
-                                                  Style="min-width:120px; font-family:monospace;" />
-                                }
-                                @if (context.Item.CanTypeValue)
-                                {
-                                    <MudIconButton Icon="@Icons.Material.Filled.SwapHoriz" Size="Size.Small"
-                                                   Title="@(context.Item.UseTypedInput ? "Switch to hex" : "Switch to typed value")"
-                                                   OnClick="@(() => context.Item.UseTypedInput = !context.Item.UseTypedInput)" />
+                                    @if (context.Item.CanTypeValue && context.Item.UseTypedInput)
+                                    {
+                                        <MudTextField T="string" @bind-Value="context.Item.EditValue" Margin="Margin.Dense"
+                                                      Variant="Variant.Outlined" Placeholder="number" Style="min-width:120px;" />
+                                    }
+                                    else
+                                    {
+                                        <MudTextField T="string" @bind-Value="context.Item.EditHex" Margin="Margin.Dense"
+                                                      Variant="Variant.Outlined" Placeholder="hex"
+                                                      Style="min-width:120px; font-family:monospace;" />
+                                    }
+                                    @if (context.Item.CanTypeValue)
+                                    {
+                                        <MudIconButton Icon="@Icons.Material.Filled.SwapHoriz" Size="Size.Small"
+                                                       Title="@(context.Item.UseTypedInput ? "Switch to hex" : "Switch to typed value")"
+                                                       OnClick="@(() => context.Item.UseTypedInput = !context.Item.UseTypedInput)" />
+                                    }
                                 }
                                 <MudIconButton Icon="@Icons.Material.Filled.Upload" Size="Size.Small"
                                                Color="Color.Primary" Disabled="@context.Item.Busy"
