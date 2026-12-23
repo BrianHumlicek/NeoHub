@@ -121,6 +121,58 @@ public class DLSProNetTypedCommandTests
     }
 
     [Fact]
+    public async Task KeepAlive_sends_the_direct_nop_when_idle_and_stops_on_dispose()
+    {
+        // The peer goes silent after its header, so dispose must also cancel a NOP awaiting its reply.
+        var pipe = TestDuplexPipe.WithOpenInbound(CleartextHeaderWire());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var session = (await DLSProNetSession.CreateAsync(pipe, NullLoggerFactory.Instance, ct: cts.Token)).Value;
+
+        session.StartKeepAlive(TimeSpan.FromMilliseconds(20));
+        var sent = await pipe.ReadOutboundAsync().WaitAsync(cts.Token);
+
+        // Encrypted wire frame of the genuine DLS direct NOP payload.
+        Assert.Equal(EncryptedClientWire(new byte[] { 0x00, 0x04, 0xE0, 0x06, 0x00, 0xEA }), sent);
+        await session.DisposeAsync().AsTask().WaitAsync(cts.Token);
+    }
+
+    [Fact]
+    public async Task KeepAlive_uses_the_short_legacy_nop_after_panel_traffic()
+    {
+        var accepted = new byte[] { 0x00 };
+        var inbound = CleartextHeaderWire()
+            .Concat(EncryptedConsoleWire(DlsConsoleFrame.AccessCodeResponseCommand, accepted))
+            .Concat(EncryptedConsoleWire(DlsConsoleFrame.ConnectThroughGsResponseCommand, accepted))
+            .Concat(EncryptedConsoleWire(DlsConsoleFrame.RelayResponseCommand, new byte[] { 0x04, 0x51, 0x01, 0x11, 0x16 }))
+            .Concat(EncryptedConsoleWire(DlsConsoleFrame.RelayResponseCommand, new byte[]
+            {
+                0x05, 0x05, 0x05, 0x00, 0x1B, 0x01, 0x20, 0x13, 0x1F, 0x00, 0x01, 0x05, 0x20, 0x32, 0x00, 0x00,
+                0x00, 0x03, 0x00, 0x00, 0x10, 0x03, 0x01, 0x02, 0x03, 0x00, 0x00, 0x02, 0x01, 0x01, 0x22, 0x15,
+            }))
+            .Concat(EncryptedConsoleWire(DlsConsoleFrame.RelayResponseCommand, new byte[] { 0x04, 0x50, 0x00, 0x73, 0x9A }))
+            .ToArray();
+        var pipe = TestDuplexPipe.WithInbound(inbound);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var session = (await DLSProNetSession.CreateAsync(
+            pipe, NullLoggerFactory.Instance, panelAddress: System.Net.IPAddress.Loopback, ct: cts.Token)).Value;
+        var online = await session.BringOnlineAsync(cts.Token);
+        Assert.True(online.IsSuccess, online.IsFailure ? online.Error!.Value.ToString() : null);
+        Assert.True(session.UsesShortLegacyFraming);
+
+        // Genuine DLS tunnelled NOP payload; the panel acknowledges it with 0x50.
+        var expected = EncryptedClientWire(new byte[] { 0x00, 0x09, 0x00, 0x07, 0xFF, 0x03, 0x55, 0x4D, 0xD7, 0x02, 0x8B });
+
+        await pipe.ReadOutboundAsync();
+        var ping = await session.NopAsync(DlsOptionTransport.PanelTunnel, cts.Token);
+        Assert.True(ping.IsSuccess, ping.IsFailure ? ping.Error!.Value.ToString() : null);
+        Assert.Equal(expected, await pipe.ReadOutboundAsync());
+
+        // The panel was addressed last, so the keepalive must take the same form.
+        session.StartKeepAlive(TimeSpan.FromMilliseconds(20));
+        Assert.Equal(expected, await pipe.ReadOutboundAsync().WaitAsync(cts.Token));
+    }
+
+    [Fact]
     public async Task PrimeAfterOnline_sends_a_direct_communicator_read()
     {
         // The post-online prime is a read-only direct 0xE009 communicator read. Feeding a bare direct
@@ -220,6 +272,20 @@ public class DLSProNetTypedCommandTests
         var relay = DlsConsoleFrame.Build(DlsConsoleFrame.RelayResponseCommand, reply.Encode(echoedSequence, 0x01));
         var frame = TLinkFrameCodec.Encode(InboundConsoleHeader, relay);
         return framing.WriteFrame(frame).Value;
+    }
+
+    private static byte[] EncryptedConsoleWire(ushort command, byte[] body) =>
+        EncryptedWire(InboundConsoleHeader, DlsConsoleFrame.Build(command, body));
+
+    // What the session puts on the wire for a payload, using the default 0xCAFE console password.
+    private static byte[] EncryptedClientWire(byte[] payload) =>
+        EncryptedWire(new byte[] { 0x01, 0xCA, 0xFE }, payload);
+
+    private static byte[] EncryptedWire(byte[] header, byte[] payload)
+    {
+        using var framing = new DlsAesFraming();
+        framing.ActivateEncryption(ExpectedKey);
+        return framing.WriteFrame(TLinkFrameCodec.Encode(header, payload)).Value;
     }
 
     // A communicator-direct reply is a bare TLInstructionHelper frame — no 0x0007 relay wrapper.

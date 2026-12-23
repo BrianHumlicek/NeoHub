@@ -49,6 +49,10 @@ namespace DSC.TLink.DLSProNet
 		// NOP heartbeat (TLLegacyInstructionBuilder.BuildNOPInstruction uses 57350).
 		NOP = 0xE006,
 
+		// NOP heartbeat in the Short-Legacy dialect. Not the low byte of NOP: the panel NACKs a
+		// tunnelled 0x06 (error code 2) and answers 0x55 with a 0x50 acknowledgement.
+		NOPShortLegacy = 0x0055,
+
 		// NACK carrying a one-byte error code in its data (TLInstructionHelper's
 		// error-data response command, 57425).
 		ErrorData = 0xE051,

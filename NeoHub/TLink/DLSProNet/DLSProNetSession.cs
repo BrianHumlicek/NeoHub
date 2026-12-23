@@ -73,6 +73,12 @@ internal sealed class DLSProNetSession : IDLSProNetSession
     // a communicator that speaks that dialect NACKs the networked envelope with a 0x51 CRC error.
     private bool _useShortLegacyFraming;
 
+    // Keepalive state. The module last addressed decides which NOP keeps the link alive, as in DLS.
+    private readonly CancellationTokenSource _keepAliveCts = new();
+    private Task _keepAliveTask = Task.CompletedTask;
+    private DlsOptionTransport _lastTransport = DlsOptionTransport.CommunicatorDirect;
+    private long _lastActivity = Environment.TickCount64;
+
     private DLSProNetSession(
         DLSTLinkTransport transport,
         ILogger<DLSProNetSession> logger,
@@ -347,6 +353,7 @@ internal sealed class DLSProNetSession : IDLSProNetSession
             // reply below. Short-legacy framing carries no sequence, but the counter still advances
             // so a session that mixes framings keeps a monotonic count.
             ushort sequence = _sequenceNumber++;
+            _lastTransport = DlsOptionTransport.PanelTunnel;
 
             // Match the framing the panel accepted at bring-online: short-legacy communicators NACK
             // the networked envelope. Every DLSProNet instruction then travels inside a console relay
@@ -428,6 +435,7 @@ internal sealed class DLSProNetSession : IDLSProNetSession
         if (readResult.IsFailure)
             return Result<ReadOnlyMemory<byte>>.Fail(readResult.Error!.Value);
 
+        Volatile.Write(ref _lastActivity, Environment.TickCount64);
         return Result<ReadOnlyMemory<byte>>.Ok(readResult.Value.Payload);
     }
 
@@ -440,6 +448,7 @@ internal sealed class DLSProNetSession : IDLSProNetSession
             // Direct TLInstructionHelper frame: [length][command][data][checksum], no 0x0007 relay and
             // no networked/short-legacy envelope. This is how DLS reads/writes the directly-connected
             // communicator's own option store (e.g. 0xE009/0xE00A), as opposed to tunnelling to the panel.
+            _lastTransport = DlsOptionTransport.CommunicatorDirect;
             var frame = DlsConsoleFrame.BuildDirect(request.Command, request.Data.Span);
             _logger.LogDebug(
                 "DLSProNet direct command cmd=0x{Command:X4} payload [{Frame}]",
@@ -483,6 +492,8 @@ internal sealed class DLSProNetSession : IDLSProNetSession
         // Why this exists: on real hardware the panel CLOSES the socket (3 ms, no reply) when a
         // tunnelled short-legacy 0xF1 read is the very FIRST post-online command for certain sections;
         // the byte-identical read succeeds once any direct communicator exchange has primed the link.
+        // LIKELY MISDIAGNOSED: later logs fit an idle timeout instead (every drop with a known idle time
+        // followed 42 s or more of silence), which StartKeepAlive now prevents. Kept because it is harmless.
         // We send a benign, read-only DIRECT 0xE009 communicator read here to do that priming.
         //
         // CAVEAT (Brian, 2026-12-22): this deliberately DEVIATES from the known DLS pattern. The genuine
@@ -499,7 +510,9 @@ internal sealed class DLSProNetSession : IDLSProNetSession
     public Task<Result<DLSProNetInstruction>> NopAsync(
         DlsOptionTransport transport = DlsOptionTransport.PanelTunnel, CancellationToken ct = default)
     {
-        var nop = new DLSProNetInstruction(DLSProNetCommand.NOP, ReadOnlyMemory<byte>.Empty);
+        bool shortLegacy = transport == DlsOptionTransport.PanelTunnel && _useShortLegacyFraming;
+        var nop = new DLSProNetInstruction(
+            shortLegacy ? DLSProNetCommand.NOPShortLegacy : DLSProNetCommand.NOP, ReadOnlyMemory<byte>.Empty);
         // Route the heartbeat to the selected module: the directly-connected communicator answers a
         // bare direct frame, whereas a tunnelled NOP reaches the panel behind it and NACKs 0x02 when
         // the communicator was the intended target.
@@ -508,8 +521,65 @@ internal sealed class DLSProNetSession : IDLSProNetSession
             : SendCommandAsync(nop, ct);
     }
 
+    /// <summary>How long the link may sit idle before a NOP is sent (DLS: nopDelayMs=10000).</summary>
+    public static readonly TimeSpan DefaultKeepAliveInterval = TimeSpan.FromSeconds(10);
+
+    // How long to wait for a keepalive reply before giving the link up as dead.
+    private static readonly TimeSpan KeepAliveReplyTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Start sending a NOP whenever the link has been idle for <paramref name="interval"/>. The device
+    /// closes an idle connection (seen after 42 s or more without traffic, never at 39 s or less), and
+    /// the close only surfaces on the next command. Runs until the session is disposed or the link
+    /// fails. Call once, after the device is online.
+    /// </summary>
+    public void StartKeepAlive(TimeSpan interval) =>
+        _keepAliveTask = keepAliveAsync(interval, _keepAliveCts.Token);
+
+    private async Task keepAliveAsync(TimeSpan interval, CancellationToken ct)
+    {
+        try
+        {
+            while (true)
+            {
+                var idle = TimeSpan.FromMilliseconds(Environment.TickCount64 - Volatile.Read(ref _lastActivity));
+                if (idle < interval)
+                {
+                    await Task.Delay(interval - idle, ct);
+                    continue;
+                }
+
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(KeepAliveReplyTimeout);
+                var reply = await NopAsync(_lastTransport, timeout.Token);
+                ct.ThrowIfCancellationRequested();
+
+                // A NACK is still an answer, so the link is alive; anything else means it is not.
+                if (reply.IsFailure && reply.Error!.Value.Code != TLinkErrorCode.Nack)
+                {
+                    _logger.LogWarning(
+                        "DLSProNet keepalive failed ({Error}); the connection is lost, reconnect to continue",
+                        reply.Error!.Value);
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Session disposed.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DLSProNet keepalive stopped; the connection is lost, reconnect to continue");
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
+        // Stop the keepalive before releasing the lock and transport it uses.
+        _keepAliveCts.Cancel();
+        await _keepAliveTask;
+        _keepAliveCts.Dispose();
         _exchangeLock.Dispose();
         await _transport.DisposeAsync();
     }

@@ -96,6 +96,9 @@ public static class DLSProNetClient
                         logger.LogDebug(
                             "DLSProNet post-online prime read failed (continuing): {Error}",
                             prime.Error!.Value.Message);
+
+                    // The device drops an idle connection, so keep it alive from here on.
+                    sessionResult.Value.StartKeepAlive(DLSProNetSession.DefaultKeepAliveInterval);
                 }
                 else
                     logger.LogWarning(

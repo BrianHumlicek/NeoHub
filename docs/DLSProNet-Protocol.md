@@ -304,6 +304,24 @@ then short-legacy, up to the DLS retry bound.)
 
 NeoHub: [`DLSProNetSession`](../NeoHub/TLink/DLSProNet/DLSProNetSession.cs).
 
+### Keepalive (NOP)
+
+The device closes a connection that sits idle. In NeoHub logs, commands sent after up to 39 s of
+silence were answered, and commands sent after 42, 56 and 58 s found the socket closed. The exact
+limit is not known. The client only notices the close on its next command, so it looks as if that
+command caused it.
+
+DLS avoids this by sending a NOP every 10 s while online and idle, to the module it last addressed:
+
+| Last module addressed | NOP payload | Reply |
+|---|---|---|
+| Communicator (direct) | `00-04-E0-06-00-EA` (command `0xE006`) | `00-04-00-04-00-08` (ACK `0x0004`) |
+| Panel (tunneled short-legacy) | `00-09-00-07-FF-03-55-4D-D7-02-8B` (command `0x55`) | `00-0A-00-03-FF-04-50-00-73-9A-02-6D` (`0x50`) |
+
+The short-legacy NOP is `0x55`, **not** `0x06` (the low byte of `0xE006`); the panel NACKs a
+tunneled `0x06` with error code 2. NeoHub does the same from `DLSProNetSession.StartKeepAlive`, and
+logs a warning if the link is lost.
+
 ---
 
 ## Instruction layer
