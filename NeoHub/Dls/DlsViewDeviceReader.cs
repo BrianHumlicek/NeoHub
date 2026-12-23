@@ -121,7 +121,8 @@ internal static class DlsViewDeviceReader
         var groupChildIndexes = ReadGroupViewOptionIndexes(reader);
 
         SkipIntListTable(reader);                // allViewOptionGroupActionIndexes
-        reader.ReadIntListAny();                 // viewDeviceViewOptionIndexes
+        // viewDeviceViewOptionIndexes: the device's top-level view options — the tree's real roots.
+        var rootIndexes = reader.ReadIntListAny() ?? new List<int>();
         reader.ReadIntListAny();                 // viewDeviceActionIndexes
 
         // ---- description pool (display-name phrase ids) -----------------------------------
@@ -165,7 +166,7 @@ internal static class DlsViewDeviceReader
 
         // ---- assemble the tree ------------------------------------------------------------
         return BuildTree(options, descriptionIndexes, descriptions, readOnly, hidden, groupChildIndexes,
-            deviceTypeId, deviceVersionId, deviceType, deviceVersion, deviceVariant);
+            rootIndexes, deviceTypeId, deviceVersionId, deviceType, deviceVersion, deviceVariant);
     }
 
     // ---- tree assembly -------------------------------------------------------------------
@@ -177,6 +178,7 @@ internal static class DlsViewDeviceReader
         BitArray? readOnly,
         BitArray? hidden,
         List<(int Group, List<List<int>> Lists)> groupChildIndexes,
+        List<int> rootIndexes,
         ushort deviceTypeId, byte deviceVersionId, string deviceType, string deviceVersion, string deviceVariant)
     {
         int n = options.Count;
@@ -202,7 +204,6 @@ internal static class DlsViewDeviceReader
         // Group -> children. list[0] = leaf options with the group's own index appended; list[1] =
         // sub-groups; list[2] = dependant options. Children keep file order: leaves, sub-groups, then
         // dependants (minus the group's own self reference).
-        var referencedAsChild = new HashSet<int>();
         foreach (var (group, lists) in groupChildIndexes)
         {
             if (group < 0 || group >= n) continue;
@@ -214,7 +215,6 @@ internal static class DlsViewDeviceReader
                 {
                     if (child < 0 || child >= n || child == group) continue;
                     node.Children.Add(nodes[child]);
-                    referencedAsChild.Add(child);
                 }
             }
             if (lists.Count > 0) Add(lists[0]); // leaf options (+ self, filtered out above)
@@ -222,14 +222,25 @@ internal static class DlsViewDeviceReader
             if (lists.Count > 2) Add(lists[2]); // dependant options
         }
 
+        // Roots are the device's top-level view options; the tree is what they reach. A handful of
+        // view options are not reachable from any root (not in DLS's navigable tree) — they are left
+        // out here, and the page surfaces any that are addressable under an "Ungrouped" branch.
         var roots = new List<DlsViewOptionNode>();
-        for (int i = 0; i < n; i++)
-            if (nodes[i].IsGroup && !referencedAsChild.Contains(i))
-                roots.Add(nodes[i]);
+        var rootSeen = new HashSet<int>();
+        foreach (int ri in rootIndexes)
+            if (ri >= 0 && ri < n && rootSeen.Add(ri))
+                roots.Add(nodes[ri]);
 
-        var byOption = new Dictionary<OptionId, DlsViewOptionNode>(n);
-        foreach (var node in nodes)
+        var byOption = new Dictionary<OptionId, DlsViewOptionNode>();
+        var visited = new HashSet<DlsViewOptionNode>();
+        var stack = new Stack<DlsViewOptionNode>(roots);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            if (!visited.Add(node)) continue;
             byOption[node.Option] = node;
+            foreach (var child in node.Children) stack.Push(child);
+        }
 
         return new DlsOptionTree
         {

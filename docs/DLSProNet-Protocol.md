@@ -453,7 +453,7 @@ and DSC-special `char[]` tables, by contrast, are now materialized into the capt
 reader is validated to parse every `.com.vin` in the DLS 1.71 catalog to the end of its option list.
 
 **Labels and selection-choice names are a separate, proprietary layer** (option → display name,
-selection value → choice name, grouping) that lives in the DLS client's **SQLite database**, not in
+selection value → choice name) that lives in the DLS client's **SQLite database**, not in
 the `.com.vin`/`.map.bin` catalog files. The DLS DAL resolves them with SQL (verified against a real
 DB): `tblOption` maps an option's identity (`fldACategoryID, fldCategoryIndex, fldATypeID,
 fldTypeIndex, fldAType2ID, fldType2Index, fldPartitionIndex` — i.e. an `OptionId`) to a
@@ -463,6 +463,36 @@ id; and `tblBasePhrases` / `tblTranslatedPhrases` give the text as `COALESCE(tra
 language. Choice sets are per-device. NeoHub reads structural names from bundled enum tables and reads
 choice names from the user's own install at runtime (never redistributed): see the label reader
 under Confirmed below.
+
+### Option tree: the view archive (`.vin`)
+
+How DLS **groups and presents** options (the navigable tree the installer scrolls) is a third
+archive, the **ViewDevice** (`.vin`), named by the device *name* + version + variant
+(`{DeviceType}_{DeviceVersion}{Variant}.vin`, e.g. `SCW9057_v1.0.vin` — *not* the hex-named
+`.com.vin`). Same serializer; ported read-only as
+[`DlsViewDeviceReader`](../NeoHub/Dls/DlsViewDeviceReader.cs) → [`DlsOptionTree`](../NeoHub/TLink/DLSProNet/DlsOptionTree.cs).
+Layout: header → index tables A–H → description pool → validater pool → a `ViewOption` list. The
+pieces NeoHub keeps:
+
+* **Nodes.** Each `ViewOption` carries an `OptionID` (same codec as above) and a one-byte subtype:
+  group, bool, number, selection, function, string, date-time or binary. A node joins to a mapped
+  option — and so to its wire placement and read/write — by that `OptionId`.
+* **Grouping** is table **G** (`allViewOptionGroupViewOptionIndexes`): per group, three index lists —
+  leaf options (with the group's own index appended, filtered out), sub-groups, then dependants. The
+  tree keeps that file order.
+* **Roots** are `viewDeviceViewOptionIndexes` (the device's top-level view options), *not* "groups no
+  one references". A small set of view options is reachable from no root (not in DLS's navigable tree);
+  the model keeps only what the roots reach (`DlsOptionTree.ByOption`), and the page shows mapped
+  options with no place in the tree under a collapsible **Ungrouped** branch.
+* **Labels.** A node's name is a phrase id (short + long) via the first `List<int>`
+  (`allViewOptionDescriptionIndexes`) into the description pool; the ids resolve against
+  `tblBasePhrases.fldABasePhraseID` in the same SQLite store as the choice names
+  (`IDlsLabelSource.GetPhrasesAsync`). Per-node **read-only** and **hidden** bits come from two
+  `BitArray`s (read-only first, then hidden).
+
+Validated to parse every `.vin` in the DLS 1.71 catalog; for `SCW9057_v1.0.vin`, 9 roots and 2192
+nodes reached (140 groups, all 2052 leaves). The tree (and its resolved phrase text) is also persisted
+into the standalone snapshot store so the grouping works with the DLS install gone.
 
 ---
 
@@ -606,6 +636,17 @@ Both sit under the shared TLink link layer and reuse the same AES-ECB primitive 
   blobs). A bundled or remote source would plug in behind the composite; only the format and that seam
   exist today, not the download/ship path. (The earlier string-keyed `ICatalogSource` / `BundledCatalogSource`
   catalog seam was on an incompatible, unconsumed model and has been retired in favour of this store.)
+* **Option tree (grouping) from the `.vin` view archive** — decoded to `OptionId → node (kind, phrase
+  ids, read-only/hidden, children)` with the device's top-level `viewDeviceViewOptionIndexes` as roots;
+  validated to parse every `.vin` in the DLS 1.71 catalog (`SCW9057_v1.0.vin`: 9 roots, 2192 nodes, all
+  2052 leaves placed). See the view-archive section. The Installer Console shows a `MudTreeView` when a
+  `.vin` resolves (with a flat-grid toggle), node names from `IDlsLabelSource.GetPhrasesAsync`, hidden
+  nodes off by default, read-only leaves with no write field, and mapped options absent from the tree
+  under a collapsible **Ungrouped** branch. The tree and its resolved phrase text are persisted into the
+  snapshot store (schema **v4**) so grouping survives the DLS install going away; a pre-v4 store is
+  re-imported to populate them. The `.displayOrder.bin` file is a flat within-group sort key, not the
+  hierarchy (refuted as the grouping source); within-group ordering by it is a deferred follow-up (the
+  tree uses `.vin` file order today).
 
 **Open / not yet confirmed:**
 
@@ -646,7 +687,8 @@ Both sit under the shared TLink link layer and reuse the same AES-ECB primitive 
   not in the wire SDK ([`FastSerializationReader`](../NeoHub/Dls/FastSerializationReader.cs),
   [`DlsOptionMapReader`](../NeoHub/Dls/DlsOptionMapReader.cs),
   [`DlsDeviceOptionsReader`](../NeoHub/Dls/DlsDeviceOptionsReader.cs),
-  [`DlsDeviceReader`](../NeoHub/Dls/DlsDeviceReader.cs)).
+  [`DlsDeviceReader`](../NeoHub/Dls/DlsDeviceReader.cs),
+  [`DlsViewDeviceReader`](../NeoHub/Dls/DlsViewDeviceReader.cs) → [`DlsOptionTree`](../NeoHub/TLink/DLSProNet/DlsOptionTree.cs)).
 * Public client API: [`DLSProNetClient`](../NeoHub/TLink/DLSProNet/DLSProNetClient.cs).
 * Companion spec: [`TLink-ITv2-Protocol.md`](TLink-ITv2-Protocol.md).
 * DLS client assemblies (static reference, not redistributed):

@@ -45,6 +45,13 @@ public sealed class SnapshotArchiveIndex : IDlsArchiveIndex
             payload is null ? null : SnapshotMapping.ToDeviceOptions(payload.Graph));
     }
 
+    public Task<DlsOptionTree?> LoadOptionTreeAsync(DlsArchiveEntry entry, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var payload = ResolvePayload(entry);
+        return Task.FromResult(payload?.Tree is null ? null : SnapshotMapping.FromDto(payload.Tree));
+    }
+
     private DevicePayload? ResolvePayload(DlsArchiveEntry entry)
     {
         EnsureBuilt();

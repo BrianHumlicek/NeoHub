@@ -60,4 +60,11 @@ public interface IDlsArchiveIndex
     /// <see cref="OptionId"/> to type the mapped sections. Null when the archive cannot be read.
     /// </summary>
     Task<DlsDeviceOptions?> LoadDeviceOptionsAsync(DlsArchiveEntry entry, CancellationToken ct = default);
+
+    /// <summary>
+    /// Load and parse the entry's option tree from its ViewDevice archive (a <c>.vin</c>): the
+    /// functional grouping DLS presents, to join to the mapped options by <see cref="OptionId"/>.
+    /// Null when the entry has no view archive or it cannot be read.
+    /// </summary>
+    Task<DlsOptionTree?> LoadOptionTreeAsync(DlsArchiveEntry entry, CancellationToken ct = default);
 }

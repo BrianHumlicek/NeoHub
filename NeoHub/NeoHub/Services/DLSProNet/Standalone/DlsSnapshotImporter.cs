@@ -77,6 +77,7 @@ public sealed class DlsSnapshotImporter : IDlsImporter
                 var graph = await _liveArchive.LoadDeviceOptionsAsync(entry, ct);
                 var label = _liveLabels.IsAvailable ? await _liveLabels.GetDeviceLabelAsync(entry, ct) : null;
                 var choices = await ResolveChoicesAsync(entry, graph, ct);
+                var (tree, phrases) = await ResolveTreeAsync(entry, ct);
 
                 var payload = new DevicePayload
                 {
@@ -86,6 +87,8 @@ public sealed class DlsSnapshotImporter : IDlsImporter
                         .Select(SnapshotMapping.ToDto)
                         .ToList(),
                     Choices = choices,
+                    Tree = tree is null ? null : SnapshotMapping.ToDto(tree),
+                    Phrases = phrases,
                 };
 
                 // Content-addressed: variants that share the same map/graph/choices reuse one blob.
@@ -114,6 +117,26 @@ public sealed class DlsSnapshotImporter : IDlsImporter
         _log.LogInformation("DLS import complete: {Imported} imported, {Skipped} skipped of {Total}.",
             imported, skipped, entries.Count);
         return new DlsImportResult(imported, skipped, entries.Count);
+    }
+
+    private async Task<(DlsOptionTree? Tree, Dictionary<uint, string> Phrases)> ResolveTreeAsync(
+        DlsArchiveEntry entry, CancellationToken ct)
+    {
+        var tree = await _liveArchive.LoadOptionTreeAsync(entry, ct);
+        if (tree is null || !_liveLabels.IsAvailable)
+            return (tree, new Dictionary<uint, string>());
+
+        // Gather the tree's node phrase ids and resolve them to text once, so the snapshot carries its
+        // own labels and the page needs no live database.
+        var ids = new HashSet<uint>();
+        foreach (var node in tree.ByOption.Values)
+        {
+            if (node.ShortPhraseId != 0) ids.Add(node.ShortPhraseId);
+            if (node.LongPhraseId != 0) ids.Add(node.LongPhraseId);
+        }
+
+        var resolved = await _liveLabels.GetPhrasesAsync(entry, ids, ct);
+        return (tree, resolved.ToDictionary(kv => kv.Key, kv => kv.Value));
     }
 
     private async Task<List<SnapshotChoiceSet>> ResolveChoicesAsync(

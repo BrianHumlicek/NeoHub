@@ -167,6 +167,62 @@ public sealed class DlsSqliteLabelSource : IDlsLabelSource, IDisposable
         }
     }
 
+    public async Task<IReadOnlyDictionary<uint, string>> GetPhrasesAsync(
+        DlsArchiveEntry device, IReadOnlyCollection<uint> phraseIds, CancellationToken ct = default)
+    {
+        var result = new Dictionary<uint, string>();
+        if (phraseIds is null || phraseIds.Count == 0)
+            return result;
+
+        var distinct = phraseIds.Where(id => id != 0).Distinct().ToList();
+        if (distinct.Count == 0)
+            return result;
+
+        var phrase = PhraseExpr("bp", "tp");
+        await _gate.WaitAsync(ct);
+        try
+        {
+            // Chunk the id list to stay well under SQLite's parameter limit.
+            const int chunk = 400;
+            for (int offset = 0; offset < distinct.Count; offset += chunk)
+            {
+                var slice = distinct.Skip(offset).Take(chunk).ToList();
+                var names = string.Join(",", slice.Select((_, i) => $"$p{i}"));
+                var sql =
+                    $"SELECT bp.fldABasePhraseID, {phrase} FROM tblBasePhrases bp " +
+                    TranslatedJoin("bp") +
+                    $"WHERE bp.fldABasePhraseID IN ({names})";
+
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = sql;
+                for (int i = 0; i < slice.Count; i++)
+                    cmd.Parameters.AddWithValue($"$p{i}", (long)slice[i]);
+                AddLanguage(cmd);
+
+                using var reader = await cmd.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    var id = (uint)reader.GetInt64(0);
+                    if (!reader.IsDBNull(1))
+                    {
+                        var text = reader.GetString(1);
+                        if (text.Length > 0) result[id] = text;
+                    }
+                }
+            }
+            return result;
+        }
+        catch (SqliteException ex)
+        {
+            _log.LogWarning(ex, "Phrase-text lookup failed.");
+            return result;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     /// <summary>
     /// Resolve the DLS internal device id (<c>fldADeviceID</c>) for the device the archive describes.
     /// This is a deterministic identity match, not a heuristic: a <c>tblDevice</c> row is keyed by

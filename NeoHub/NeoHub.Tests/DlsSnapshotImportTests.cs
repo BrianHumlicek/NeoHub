@@ -258,6 +258,8 @@ public sealed class DlsSnapshotImportTests : IDisposable
             Task.FromResult<DlsOptionMap?>(_map);
         public Task<DlsDeviceOptions?> LoadDeviceOptionsAsync(DlsArchiveEntry entry, CancellationToken ct = default) =>
             Task.FromResult<DlsDeviceOptions?>(_options);
+        public Task<DlsOptionTree?> LoadOptionTreeAsync(DlsArchiveEntry entry, CancellationToken ct = default) =>
+            Task.FromResult<DlsOptionTree?>(null);
     }
 
     private sealed class FakeArchive : IDlsArchiveIndex
@@ -281,6 +283,8 @@ public sealed class DlsSnapshotImportTests : IDisposable
             Task.FromResult<DlsOptionMap?>(_map);
         public Task<DlsDeviceOptions?> LoadDeviceOptionsAsync(DlsArchiveEntry entry, CancellationToken ct = default) =>
             Task.FromResult<DlsDeviceOptions?>(_options);
+        public Task<DlsOptionTree?> LoadOptionTreeAsync(DlsArchiveEntry entry, CancellationToken ct = default) =>
+            Task.FromResult<DlsOptionTree?>(null);
     }
 
     private sealed class FakeLabels : IDlsLabelSource
@@ -300,5 +304,8 @@ public sealed class DlsSnapshotImportTests : IDisposable
             Task.FromResult(_choices.TryGetValue(id, out var c) ? c : null);
         public Task<string?> GetDeviceLabelAsync(DlsArchiveEntry device, CancellationToken ct = default) =>
             Task.FromResult(_deviceLabel);
+        public Task<IReadOnlyDictionary<uint, string>> GetPhrasesAsync(
+            DlsArchiveEntry device, IReadOnlyCollection<uint> phraseIds, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyDictionary<uint, string>>(new Dictionary<uint, string>());
     }
 }

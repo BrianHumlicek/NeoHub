@@ -141,7 +141,7 @@ public class DlsViewDeviceTests
         EmptyIntList(main);                                 //   dependants
 
         WriteVarint(main, 0);                               // H: group-action table (empty)
-        EmptyIntList(main);                                 // viewDeviceViewOptionIndexes
+        IntList(main, 3);                                   // viewDeviceViewOptionIndexes: root = group 3
         EmptyIntList(main);                                 // viewDeviceActionIndexes
 
         // description pool: (short, long) phrase ids, args modifier empty
@@ -254,9 +254,10 @@ public class DlsViewDeviceTests
         if (scw is not null)
         {
             var tree = DlsViewDeviceReader.Parse(File.ReadAllBytes(scw));
-            Assert.Equal(2199, tree.ByOption.Count);
-            Assert.Equal(147, tree.ByOption.Values.Count(n => n.IsGroup));
-            Assert.Equal(16, tree.Roots.Count);
+            Assert.Equal(9, tree.Roots.Count);
+            Assert.Equal(2192, tree.ByOption.Count);                         // nodes reachable from the roots
+            Assert.Equal(140, tree.ByOption.Values.Count(n => n.IsGroup));
+            Assert.Equal(2052, tree.ByOption.Values.Count(n => !n.IsGroup)); // every leaf is in the tree
         }
     }
 }

@@ -95,9 +95,13 @@ public sealed class DlsOptionTree
     public required string DeviceVersion { get; init; }
     public required string DeviceVariant { get; init; }
 
-    /// <summary>The top-level group nodes (those no other group lists as a child).</summary>
+    /// <summary>The device's top-level view options (from <c>viewDeviceViewOptionIndexes</c>).</summary>
     public required IReadOnlyList<DlsViewOptionNode> Roots { get; init; }
 
-    /// <summary>Every node (group and leaf) by its <see cref="OptionId"/>; last wins on a duplicate id.</summary>
+    /// <summary>
+    /// Every node reachable from a root, by its <see cref="OptionId"/> (last wins on a duplicate id).
+    /// View options not reachable from any root are not in DLS's navigable tree and are not included;
+    /// a consumer surfaces any that are still addressable (e.g. an "Ungrouped" branch).
+    /// </summary>
     public required IReadOnlyDictionary<OptionId, DlsViewOptionNode> ByOption { get; init; }
 }

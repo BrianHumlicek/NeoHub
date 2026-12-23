@@ -30,7 +30,10 @@ internal sealed class SnapshotIndex
     /// <summary>The current on-disk layout version. Readers accept only this; a re-import rewrites.</summary>
     // v3: each string option now carries its value encoding (SnapshotOption.Encoding) so the Installer
     // Console can decode string/phone/IP/… values; a v2 store must be re-imported to populate it.
-    public const int CurrentSchemaVersion = 3;
+    // v4: each payload now carries the option tree (DevicePayload.Tree) and the display text for its
+    // node phrase ids (DevicePayload.Phrases), so the Installer Console shows DLS's grouping standalone;
+    // a v3 store must be re-imported to populate them.
+    public const int CurrentSchemaVersion = 4;
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public List<DeviceEntry> Devices { get; set; } = new();
@@ -62,6 +65,38 @@ internal sealed class DevicePayload
     public List<SnapshotMappedOption> Map { get; set; } = new();
     public List<SnapshotOption> Graph { get; set; } = new();
     public List<SnapshotChoiceSet> Choices { get; set; } = new();
+
+    /// <summary>The device's option tree (from the ViewDevice archive); null when it had none.</summary>
+    public SnapshotTree? Tree { get; set; }
+
+    /// <summary>Display text for the tree's node phrase ids (the user's imported copyrighted labels).</summary>
+    public Dictionary<uint, string> Phrases { get; set; } = new();
+}
+
+/// <summary>
+/// A serialized <see cref="DlsOptionTree"/>: a flat node list with children and roots held as indexes
+/// into it, so the exact grouping reconstructs (index order is a DFS from the roots).
+/// </summary>
+internal sealed class SnapshotTree
+{
+    public ushort DeviceTypeId { get; set; }
+    public byte DeviceVersionId { get; set; }
+    public string DeviceType { get; set; } = "";
+    public string DeviceVersion { get; set; } = "";
+    public string DeviceVariant { get; set; } = "";
+    public List<SnapshotTreeNode> Nodes { get; set; } = new();
+    public List<int> Roots { get; set; } = new();
+}
+
+internal sealed class SnapshotTreeNode
+{
+    public SnapshotOptionId Option { get; set; } = new();
+    public DlsViewOptionKind Kind { get; set; }
+    public uint Short { get; set; }
+    public uint Long { get; set; }
+    public bool ReadOnly { get; set; }
+    public bool Hidden { get; set; }
+    public List<int> Children { get; set; } = new();
 }
 
 internal sealed class SnapshotCommands
@@ -282,6 +317,76 @@ internal static class SnapshotMapping
         NumberType = o.NumberType,
         Encoding = ToDto(o.Encoding),
     };
+
+    public static SnapshotTree ToDto(DlsOptionTree t)
+    {
+        // Assign each reachable node an index by a DFS from the roots (the same set as ByOption).
+        var index = new Dictionary<DlsViewOptionNode, int>();
+        var order = new List<DlsViewOptionNode>();
+        void Visit(DlsViewOptionNode n)
+        {
+            if (index.ContainsKey(n)) return;
+            index[n] = order.Count;
+            order.Add(n);
+            foreach (var c in n.Children) Visit(c);
+        }
+        foreach (var r in t.Roots) Visit(r);
+
+        var dto = new SnapshotTree
+        {
+            DeviceTypeId = t.DeviceTypeId,
+            DeviceVersionId = t.DeviceVersionId,
+            DeviceType = t.DeviceType,
+            DeviceVersion = t.DeviceVersion,
+            DeviceVariant = t.DeviceVariant,
+            Roots = t.Roots.Select(r => index[r]).ToList(),
+        };
+        foreach (var n in order)
+            dto.Nodes.Add(new SnapshotTreeNode
+            {
+                Option = ToDto(n.Option),
+                Kind = n.Kind,
+                Short = n.ShortPhraseId,
+                Long = n.LongPhraseId,
+                ReadOnly = n.ReadOnly,
+                Hidden = n.Hidden,
+                Children = n.Children.Select(c => index[c]).ToList(),
+            });
+        return dto;
+    }
+
+    public static DlsOptionTree FromDto(SnapshotTree t)
+    {
+        var nodes = t.Nodes.Select(d => new DlsViewOptionNode
+        {
+            Option = FromDto(d.Option),
+            Kind = d.Kind,
+            ShortPhraseId = d.Short,
+            LongPhraseId = d.Long,
+            ReadOnly = d.ReadOnly,
+            Hidden = d.Hidden,
+        }).ToList();
+
+        for (int i = 0; i < t.Nodes.Count; i++)
+            foreach (var ci in t.Nodes[i].Children)
+                if (ci >= 0 && ci < nodes.Count)
+                    nodes[i].Children.Add(nodes[ci]);
+
+        var roots = t.Roots.Where(r => r >= 0 && r < nodes.Count).Select(r => nodes[r]).ToList();
+        var byOption = new Dictionary<OptionId, DlsViewOptionNode>();
+        foreach (var n in nodes) byOption[n.Option] = n;
+
+        return new DlsOptionTree
+        {
+            DeviceTypeId = t.DeviceTypeId,
+            DeviceVersionId = t.DeviceVersionId,
+            DeviceType = t.DeviceType,
+            DeviceVersion = t.DeviceVersion,
+            DeviceVariant = t.DeviceVariant,
+            Roots = roots,
+            ByOption = byOption,
+        };
+    }
 
     public static SnapshotStringEncoding? ToDto(DlsStringEncoding? e) => e is null ? null : new()
     {

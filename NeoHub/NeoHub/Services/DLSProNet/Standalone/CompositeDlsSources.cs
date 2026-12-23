@@ -29,6 +29,8 @@ public sealed class CompositeArchiveIndex : IDlsArchiveIndex
         Active.LoadSectionMapAsync(entry, ct);
     public Task<DlsDeviceOptions?> LoadDeviceOptionsAsync(DlsArchiveEntry entry, CancellationToken ct = default) =>
         Active.LoadDeviceOptionsAsync(entry, ct);
+    public Task<DlsOptionTree?> LoadOptionTreeAsync(DlsArchiveEntry entry, CancellationToken ct = default) =>
+        Active.LoadOptionTreeAsync(entry, ct);
 }
 
 /// <summary>
@@ -56,4 +58,7 @@ public sealed class CompositeLabelSource : IDlsLabelSource
         Active.GetSelectionChoicesAsync(device, id, ct);
     public Task<string?> GetDeviceLabelAsync(DlsArchiveEntry device, CancellationToken ct = default) =>
         Active.GetDeviceLabelAsync(device, ct);
+    public Task<IReadOnlyDictionary<uint, string>> GetPhrasesAsync(
+        DlsArchiveEntry device, IReadOnlyCollection<uint> phraseIds, CancellationToken ct = default) =>
+        Active.GetPhrasesAsync(device, phraseIds, ct);
 }

@@ -26,6 +26,10 @@
     <ProjectReference Include="..\Dls\NeoHub.InstallerConsole.Dls.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="NeoHub.Tests" />
+  </ItemGroup>
+
   <Target Name="StampBuildInfo" BeforeTargets="CoreCompile">
     <Exec Command="git rev-parse HEAD" ConsoleToMSBuild="true" IgnoreExitCode="true" Condition="'$(GITHUB_SHA)' == '' and Exists('$(MSBuildProjectDirectory)\.git')">
       <Output TaskParameter="ConsoleOutput" PropertyName="CommitHashFromGit" />

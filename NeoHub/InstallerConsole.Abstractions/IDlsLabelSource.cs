@@ -35,6 +35,16 @@ public interface IDlsLabelSource
 
     /// <summary>The device's own display name from the store, or null when unavailable.</summary>
     Task<string?> GetDeviceLabelAsync(DlsArchiveEntry device, CancellationToken ct = default);
+
+    /// <summary>
+    /// Resolve DLS base-phrase ids to display text — the option-tree node names
+    /// (<see cref="DlsViewOptionNode.ShortPhraseId"/> / <see cref="DlsViewOptionNode.LongPhraseId"/>).
+    /// Returns a map of id → text for the ids that resolve; ids that do not (and id 0, "no phrase") are
+    /// simply absent. Empty from the null source. Phrases are global to the install (translated per the
+    /// configured language), so the <paramref name="device"/> is used only to scope an imported store.
+    /// </summary>
+    Task<IReadOnlyDictionary<uint, string>> GetPhrasesAsync(
+        DlsArchiveEntry device, IReadOnlyCollection<uint> phraseIds, CancellationToken ct = default);
 }
 
 /// <summary>The default label source: no DLS install data. Everything returns "none".</summary>
@@ -50,4 +60,8 @@ public sealed class NullDlsLabelSource : IDlsLabelSource
 
     public Task<string?> GetDeviceLabelAsync(DlsArchiveEntry device, CancellationToken ct = default) =>
         Task.FromResult<string?>(null);
+
+    public Task<IReadOnlyDictionary<uint, string>> GetPhrasesAsync(
+        DlsArchiveEntry device, IReadOnlyCollection<uint> phraseIds, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyDictionary<uint, string>>(new Dictionary<uint, string>());
 }

@@ -46,6 +46,27 @@ public sealed class SnapshotLabelSource : IDlsLabelSource
         return Task.FromResult(Resolve(device)?.Label);
     }
 
+    public Task<IReadOnlyDictionary<uint, string>> GetPhrasesAsync(
+        DlsArchiveEntry device, IReadOnlyCollection<uint> phraseIds, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        var empty = (IReadOnlyDictionary<uint, string>)new Dictionary<uint, string>();
+
+        var entry = Resolve(device);
+        if (entry is null || phraseIds is null || phraseIds.Count == 0)
+            return Task.FromResult(empty);
+
+        var all = _store.GetPayload(entry.PayloadRef)?.Phrases;
+        if (all is null || all.Count == 0)
+            return Task.FromResult(empty);
+
+        var result = new Dictionary<uint, string>();
+        foreach (var id in phraseIds)
+            if (id != 0 && all.TryGetValue(id, out var text))
+                result[id] = text;
+        return Task.FromResult((IReadOnlyDictionary<uint, string>)result);
+    }
+
     private DeviceEntry? Resolve(DlsArchiveEntry device)
     {
         EnsureBuilt();

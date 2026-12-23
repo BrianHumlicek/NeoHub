@@ -110,6 +110,41 @@ public sealed class DlsArchiveIndex : IDlsArchiveIndex
         }
     }
 
+    public async Task<DlsOptionTree?> LoadOptionTreeAsync(DlsArchiveEntry entry, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+
+        // The ViewDevice archive is named by the device's name + version + variant (e.g.
+        // "SCW9057_v1.0CP-01.vin"), unlike the hex-named .com.vin. Try the variant-specific view first,
+        // then the base view, since a variant may reuse the base .vin.
+        var candidates = new[]
+        {
+            $"{entry.DeviceType}_{entry.DeviceVersion}{entry.DeviceVariant}.vin",
+            $"{entry.DeviceType}_{entry.DeviceVersion}.vin",
+        };
+
+        foreach (var name in candidates)
+        {
+            var path = FindFile(name);
+            if (path is null)
+                continue;
+            try
+            {
+                var bytes = await File.ReadAllBytesAsync(path, ct);
+                return DlsViewDeviceReader.Parse(bytes);
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "Could not read the option tree from {View}: {Message}.", name, ex.Message);
+                return null;
+            }
+        }
+
+        _log.LogInformation("No ViewDevice (.vin) found for {Device} ({Type} {Version}{Variant}).",
+            entry.FileName, entry.DeviceType, entry.DeviceVersion, entry.DeviceVariant);
+        return null;
+    }
+
     private IReadOnlyList<DlsArchiveEntry> BuildEntries()
     {
         var entries = new List<DlsArchiveEntry>();
