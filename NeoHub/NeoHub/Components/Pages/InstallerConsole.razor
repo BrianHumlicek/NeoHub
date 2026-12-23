@@ -633,6 +633,7 @@
                 row.ValueHex = ToHex(result.Value);
                 if (string.IsNullOrEmpty(row.EditHex)) row.EditHex = row.ValueHex;
                 if (string.IsNullOrEmpty(row.EditValue) && (row.Decoded ?? row.DecodedText) is { } d) row.EditValue = d;
+                if (row.DataType is DlsOptionDataType.Bool) row.BoolOn = result.Value.Any(b => b != 0);
             }
             else
             {
@@ -662,7 +663,14 @@
         if (_accessor is null) return;
 
         byte[]? bytes;
-        if (row.CanTypeValue && row.UseTypedInput && row.IsNumericTypeable)
+        if (row.DataType is DlsOptionDataType.Bool)
+        {
+            // Enabled = 0xFF across the value; the accessor masks it to this option's bit(s) when the
+            // section is bit-masked, so neighbouring toggles in a shared byte are left untouched.
+            bytes = new byte[row.Length];
+            if (row.BoolOn) Array.Fill(bytes, (byte)0xFF);
+        }
+        else if (row.CanTypeValue && row.UseTypedInput && row.IsNumericTypeable)
         {
             if (!long.TryParse(row.EditValue?.Trim(), out var value))
             {
@@ -876,7 +884,14 @@
     // The write column (edit field + write button), shared by the flat grid and the tree.
     private RenderFragment<OptionRow> WriteCell => row =>
         @<MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
-            @if (row.DataType is DlsOptionDataType.Ascii)
+            @if (row.DataType is DlsOptionDataType.Bool)
+            {
+                @* A bool is an on/off switch. Enabled writes 0xFF across the value; for a bit-masked
+                   option the accessor applies the section mask, so only this option's bit(s) change. *@
+                <MudSwitch T="bool" @bind-Value="row.BoolOn" Color="Color.Primary"
+                           Label="@(row.BoolOn ? "Enabled" : "Disabled")" />
+            }
+            else if (row.DataType is DlsOptionDataType.Ascii)
             {
                 @if (row.IsTextTypeable)
                 {
@@ -1033,6 +1048,10 @@
         public byte[]? ValueBytes { get; set; }
         public string EditHex { get; set; } = "";
         public string EditValue { get; set; } = "";
+
+        /// <summary>The write-field state for a bool option's on/off switch.</summary>
+        public bool BoolOn { get; set; }
+
         public bool Busy { get; set; }
 
         /// <summary>
