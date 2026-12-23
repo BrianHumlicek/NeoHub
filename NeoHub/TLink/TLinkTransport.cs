@@ -66,11 +66,13 @@ internal sealed class TLinkTransport : ITLinkTransport
             }
 
             var buffer = readResult.Buffer;
+            bool frameRead = false;
 
             try
             {
                 if (_framing.TryReadFrame(ref buffer, out var frameResult))
                 {
+                    frameRead = true;
                     if (frameResult.IsFailure)
                     {
                         _logger.LogWarning("Inbound framing failed: {Error}", frameResult.Error);
@@ -96,7 +98,10 @@ internal sealed class TLinkTransport : ITLinkTransport
             }
             finally
             {
-                reader.AdvanceTo(buffer.Start, buffer.End);
+                // Mark the leftover bytes as examined only when they hold no complete frame. After a frame,
+                // they may already contain the next one, and examining them would make the next read
+                // wait for the peer to send more.
+                reader.AdvanceTo(buffer.Start, frameRead ? buffer.Start : buffer.End);
             }
 
             if (readResult.IsCompleted)

@@ -55,6 +55,17 @@ internal sealed class TestDuplexPipe : IDuplexPipe
     }
 
     /// <summary>
+    /// Build a pipe that serves <paramref name="inbound"/> and then stays open and silent,
+    /// modelling a connected peer that has nothing more to say.
+    /// </summary>
+    public static TestDuplexPipe WithOpenInbound(byte[] inbound)
+    {
+        var inboundPipe = new Pipe();
+        inboundPipe.Writer.WriteAsync(inbound).AsTask().GetAwaiter().GetResult();
+        return new TestDuplexPipe(inboundPipe.Reader, new Pipe());
+    }
+
+    /// <summary>
     /// Return the bytes the transport has written to the writable side so far. Intended to be
     /// called after an exchange has completed its send, so the bytes are already flushed.
     /// </summary>
