@@ -331,6 +331,66 @@ internal sealed class FastSerializationReader : BinaryReader
         return new List<T>((T[])array);
     }
 
+    // ---- view-layer (.vin) primitives ----------------------------------------------------
+    // The ViewDevice archive (DlsViewDeviceReader) needs three shapes the option graph does not:
+    // a BitArray (per-option read-only / hidden flags), a List<int> whose on-wire element width is
+    // not fixed (the view index tables store small indices, so the writer may emit a ushort/short/
+    // byte array where the .com.vin tables emit int32), and ReadObjectArray typed to string (a
+    // validater's arg list). All only ever advance or materialize a plain value.
+
+    /// <summary>
+    /// Read a <c>BitArray</c>: a type tag, then for a non-null array an optimized bit length and
+    /// <c>ceil(length/8)</c> packed bytes (length 0 = an empty array, no bytes). Mirrors
+    /// SerializationReader.ReadBitArray / ReadOptimizedBitArray.
+    /// </summary>
+    internal BitArray? ReadBitArray()
+    {
+        var code = ReadTypeCode();
+        if (code == SerializedType.NullType)
+            return null;
+        // Any non-null tag here is the BitArrayType marker; its body is the optimized bit array.
+        int length = ReadOptimizedInt32();
+        if (length == 0)
+            return new BitArray(0);
+        return new BitArray(ReadBytes((length + 7) / 8)) { Length = length };
+    }
+
+    /// <summary>
+    /// Read a <c>List&lt;int&gt;</c> whose elements may have been written as any integer width
+    /// (int / ushort / short / byte). Mirrors <see cref="ReadList{T}"/> but widens every element to
+    /// int instead of casting the backing array, so a ushort-backed list does not throw.
+    /// </summary>
+    internal List<int>? ReadIntListAny()
+    {
+        var code = ReadTypeCode();
+        return code switch
+        {
+            SerializedType.NullType => null,
+            SerializedType.EmptyTypedArrayType => new List<int>(),
+            SerializedType.Int32ArrayType => new List<int>(ReadInt32Array()!),
+            SerializedType.UInt16ArrayType => new List<int>(Array.ConvertAll(ReadUInt16Array()!, x => (int)x)),
+            SerializedType.Int16ArrayType => new List<int>(Array.ConvertAll(ReadInt16Array()!, x => (int)x)),
+            SerializedType.ByteArrayType => new List<int>(Array.ConvertAll(ReadRawByteArray(), x => (int)x)),
+            _ => throw new NotSupportedException($"Unsupported int-list element tag {code}."),
+        };
+    }
+
+    /// <summary>
+    /// Read a <c>ReadObjectArray(typeof(string))</c> / untyped <c>ReadObjectArray()</c> of strings: a
+    /// type tag, then for a non-empty array the optimized object-array body (whose elements the view
+    /// archive only ever writes as strings or nulls). Advances past a validater's arg list / a
+    /// PhraseMapping's args; the strings themselves are not kept.
+    /// </summary>
+    internal string?[]? ReadObjectArrayStrings()
+    {
+        var code = ReadTypeCode();
+        if (code == SerializedType.NullType)
+            return null;
+        if (code is SerializedType.EmptyObjectArrayType or SerializedType.EmptyTypedArrayType)
+            return Array.Empty<string?>();
+        return ReadOptimizedStringArray();
+    }
+
     // ---- string dictionary (settings) ---------------------------------------------------
 
     /// <summary>
