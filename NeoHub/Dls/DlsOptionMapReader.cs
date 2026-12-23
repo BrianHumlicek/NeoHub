@@ -22,9 +22,8 @@ namespace NeoHub.Services.DLSProNet;
 /// <summary>
 /// Reads a DLS option-map archive (a <see cref="FastSerializationReader"/> blob) into a
 /// <see cref="DlsOptionMap"/>. Re-expresses the DLS client's OptionIDSectionNumberMap
-/// deserialization, reading only as far as the option-to-section maps — the command codes and
-/// mappings — and leaving the trailing transform/group/override sections (which the read/write
-/// path does not need) unparsed. Parsing a DLS install file, so it lives in the DLS reader
+/// deserialization, reading the command codes, the option-to-section maps and the value transforms,
+/// and leaving the trailing group/override sections (which the read/write path does not need) unparsed. Parsing a DLS install file, so it lives in the DLS reader
 /// assembly; it produces the wire-vocabulary <see cref="DlsOptionMap"/> defined in DSC.TLink.
 /// </summary>
 internal static class DlsOptionMapReader
@@ -63,8 +62,29 @@ internal static class DlsOptionMapReader
 
         int mapCount = reader.ReadOptimizedInt32();
         var options = new OptionSectionMap[mapCount];
+        var transformed = new List<int>(); // option indexes, in the order the transform table refers to them
         for (int i = 0; i < mapCount; i++)
-            options[i] = ReadOptionMap(reader);
+        {
+            options[i] = ReadOptionMap(reader, out var kind);
+            if (kind == MapKind.TransformMasked) transformed.Add(i);
+        }
+
+        string prefix = "";
+        if (version >= 3)
+        {
+            var transforms = new DlsByteTransform[reader.ReadOptimizedInt32()];
+            for (int i = 0; i < transforms.Length; i++)
+                transforms[i] = ReadTransform(reader);
+
+            int assignments = reader.ReadOptimizedInt32();
+            for (int i = 0; i < assignments; i++)
+            {
+                int option = transformed[reader.ReadOptimizedInt32()];
+                var steps = reader.ReadList<int>() ?? new List<int>();
+                options[option] = options[option] with { Transforms = steps.Select(t => transforms[t]).ToArray() };
+            }
+            prefix = reader.ReadString() ?? "";
+        }
 
         return new DlsOptionMap
         {
@@ -75,12 +95,42 @@ internal static class DlsOptionMapReader
             ResetToDefaultCommand = resetToDefault,
             IsDefaultResponseCommand = isDefaultResponse,
             Options = options,
+            SectionNumberPrefix = prefix,
         };
     }
 
-    private static OptionSectionMap ReadOptionMap(FastSerializationReader reader)
+    private static DlsByteTransform ReadTransform(FastSerializationReader reader)
     {
-        var kind = (MapKind)reader.ReadByte();
+        var kind = (DlsByteTransformKind)reader.ReadByte();
+        switch (kind)
+        {
+            case DlsByteTransformKind.Bits:
+            {
+                var bits = new ushort[reader.ReadOptimizedInt32()];
+                for (int i = 0; i < bits.Length; i++) bits[i] = reader.ReadUInt16();
+                return new DlsByteTransform { Kind = kind, BitIndexes = bits };
+            }
+            case DlsByteTransformKind.Substitute:
+                return new DlsByteTransform { Kind = kind, From = new[] { ReadBytes() }, To = new[] { ReadBytes() } };
+            case DlsByteTransformKind.Bytes:
+                return new DlsByteTransform { Kind = kind, From = ReadRows(), To = ReadRows() };
+            default:
+                throw new NotSupportedException($"Unknown option-map transform {kind}.");
+        }
+
+        byte[] ReadBytes() => reader.ReadBytes(reader.ReadOptimizedInt32());
+
+        IReadOnlyList<byte>[] ReadRows()
+        {
+            var rows = new IReadOnlyList<byte>[reader.ReadOptimizedInt32()];
+            for (int i = 0; i < rows.Length; i++) rows[i] = reader.ReadList<byte>() ?? new List<byte>();
+            return rows;
+        }
+    }
+
+    private static OptionSectionMap ReadOptionMap(FastSerializationReader reader, out MapKind kind)
+    {
+        kind = (MapKind)reader.ReadByte();
 
         var option = ReadOptionId(reader);
 
@@ -92,7 +142,7 @@ internal static class DlsOptionMapReader
         _ = reader.ReadBoolean(); // hidden flag (not needed by the read/write path)
 
         // Masked and transform-masked maps follow with one per-section byte mask list;
-        // transform-masked reads no additional bytes beyond the masks.
+        // a transform-masked map's transforms are assigned after all the maps.
         IReadOnlyList<byte>?[] masks = new IReadOnlyList<byte>?[sectionCount];
         if (kind is MapKind.Masked or MapKind.TransformMasked)
         {

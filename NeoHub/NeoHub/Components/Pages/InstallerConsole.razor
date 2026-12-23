@@ -5,6 +5,7 @@
 @using DSC.TLink.DLSProNet
 @using NeoHub.Services.DLSProNet
 @using NeoHub.Services.DLSProNet.Catalog
+@using NeoHub.Services.DLSProNet.Modules
 @using NeoHub.Services.DLSProNet.Standalone
 @inject IDlsArchiveIndex ArchiveIndex
 @inject IDlsOptionNaming Naming
@@ -83,10 +84,12 @@
                 </MudText>
             }
         </MudStack>
-        <MudText Typo="Typo.caption" Class="mt-2 mud-text-secondary">
-            String values (labels, phone numbers, IP addresses) decode from data captured at import time.
-            If they still read as raw hex, re-import from DLS to refresh the store.
-        </MudText>
+        @if (Snapshots.IsOutdated)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">
+                The imported data is from an earlier NeoHub version and lacks what is needed to show values. Import from DLS again.
+            </MudAlert>
+        }
         @if (!Importer.CanImport && !Snapshots.HasData)
         {
             <MudText Typo="Typo.caption" Class="mt-2 mud-text-secondary">
@@ -95,54 +98,81 @@
         }
     </MudPaper>
 
-    @if (_connected && _header is not null)
+    @if (_connected)
     {
         <MudPaper Class="pa-3 mb-4">
-            <MudText Typo="Typo.h6" GutterBottom="true">Connected device</MudText>
-            <MudStack Row="true" Spacing="6" Wrap="Wrap.Wrap">
-                <MudText Typo="Typo.body2"><b>Type</b> 0x@_header.DeviceType.ToString("X4")</MudText>
-                <MudText Typo="Typo.body2"><b>Software</b> v@(_header.SoftwareVersion).@(_header.SoftwareRevision)</MudText>
-                <MudText Typo="Typo.body2"><b>Encryption</b> @(_session!.EncryptionActive ? "active" : "off")</MudText>
-                <MudText Typo="Typo.body2"><b>Device ID</b> @HexCompact(_header.DeviceID)</MudText>
-            </MudStack>
-
-            <MudStack Row="true" Spacing="4" AlignItems="AlignItems.Center" Class="mt-3">
-                <MudText Typo="Typo.body2"><b>Archive</b></MudText>
-                @if (_candidates.Count == 0)
+            <MudStack Row="true" Spacing="3" AlignItems="AlignItems.Center" Class="mb-1">
+                <MudText Typo="Typo.h6">Modules</MudText>
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                    Switch a module off to hide its parameters below.
+                </MudText>
+                <MudSpacer />
+                @if (_loading)
                 {
-                    <MudChip T="string" Color="Color.Warning" Size="Size.Small">
-                        No archive matches device type 0x@_header.DeviceType.ToString("X4")
-                    </MudChip>
+                    <MudProgressCircular Indeterminate="true" Size="Size.Small" />
+                    <MudText Typo="Typo.caption">@_loadStatus</MudText>
                 }
                 else
                 {
-                    <MudSelect T="DlsArchiveEntry" Value="_entry" ValueChanged="OnEntryChanged"
-                               Dense="true" Margin="Margin.Dense" Variant="Variant.Outlined"
-                               Style="min-width:360px;" ToStringFunc="EntryLabel">
-                        @foreach (var c in _candidates)
-                        {
-                            <MudSelectItem T="DlsArchiveEntry" Value="c">@EntryLabel(c)</MudSelectItem>
-                        }
-                    </MudSelect>
+                    <MudButton Variant="Variant.Text" Size="Size.Small" StartIcon="@Icons.Material.Filled.Refresh"
+                               OnClick="LoadDevicesAsync">Rediscover</MudButton>
                 }
-                @if (_mapLoading)
+            </MudStack>
+
+            @if (_session?.PanelHeader is null)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">
+                    The panel behind this communicator did not identify itself, so only the communicator is shown.
+                    Disconnect and connect again to retry.
+                </MudAlert>
+            }
+
+            @foreach (var device in _devices)
+            {
+                <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                    <MudSwitch T="bool" Value="@IsShown(device, null)" ValueChanged="@(on => SetShown(device, null, on))"
+                               Color="Color.Primary" Size="Size.Small" Disabled="@(device.Rows.Count == 0)"
+                               Label="@device.Name" />
+                    <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                        @device.Info.Role · type 0x@(device.Info.Header.DeviceType.ToString("X4")) · @device.Rows.Count options
+                    </MudText>
+                    @if (device.Info.Match is null)
+                    {
+                        <MudChip T="string" Color="Color.Warning" Size="Size.Small">no template for this device type</MudChip>
+                    }
+                    else if (!device.Info.Match.ExactVersion)
+                    {
+                        <MudChip T="string" Color="Color.Warning" Size="Size.Small">
+                            no template for firmware 0x@(device.Info.Header.SoftwareVersion.ToString("X2")) — using @device.Info.Match.Entry.DeviceVersion, check values before writing
+                        </MudChip>
+                    }
+                    @if (device.Problem is not null)
+                    {
+                        <MudChip T="string" Color="Color.Warning" Size="Size.Small">@device.Problem</MudChip>
+                    }
+                </div>
+                @if (device.Modules.Count > 0)
                 {
-                    <MudProgressCircular Indeterminate="true" Size="Size.Small" />
+                    var absent = device.Modules.Where(m => m.Installed == false).ToList();
+                    <div style="display:flex; align-items:center; gap:4px 20px; flex-wrap:wrap; padding-left:44px;">
+                        @foreach (var module in device.Modules.Where(m => m.Installed != false))
+                        {
+                            <MudTooltip Text="@ModuleDetail(module)">
+                                <MudSwitch T="bool" Value="@IsShown(device, module.Slot)"
+                                           ValueChanged="@(on => SetShown(device, module.Slot, on))"
+                                           Disabled="@(!IsShown(device, null))" Color="Color.Primary" Size="Size.Small"
+                                           Label="@(SlotName(module.Slot) + (module.Installed is null ? " (not reported)" : ""))" />
+                            </MudTooltip>
+                        }
+                        @if (absent.Count > 0)
+                        {
+                            <MudSwitch T="bool" Value="@_showAbsent" ValueChanged="OnShowAbsentChanged"
+                                       Disabled="@(!IsShown(device, null))" Color="Color.Default" Size="Size.Small"
+                                       Label="@($"Not installed ({absent.Count})")" />
+                        }
+                    </div>
                 }
-            </MudStack>
-
-            <MudDivider Class="my-3" />
-
-            <MudStack Row="true" Spacing="4" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
-                <MudText Typo="Typo.body2"><b>Load any archive</b></MudText>
-                <MudAutocomplete T="DlsArchiveEntry" Value="_manualEntry" ValueChanged="OnManualEntryChanged"
-                                 SearchFunc="SearchArchives" ToStringFunc="EntryLabel" Clearable="true"
-                                 Dense="true" Margin="Margin.Dense" Variant="Variant.Outlined" MaxItems="50"
-                                 Placeholder="Search by file name or device type…" Style="min-width:440px;" />
-                <MudText Typo="Typo.caption" Class="mud-text-secondary" Style="max-width:360px;">
-                    Reads over the current connection — e.g. pick the control panel (HS2032) behind this communicator.
-                </MudText>
-            </MudStack>
+            }
         </MudPaper>
     }
 
@@ -152,11 +182,7 @@
             <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2" Wrap="Wrap.Wrap">
                 <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
                     <MudText Typo="Typo.subtitle1">@_rows.Count options · @_filtered.Count shown</MudText>
-                    <MudChip T="string" Size="Size.Small"
-                             Color="@(_transport == DlsOptionTransport.CommunicatorDirect ? Color.Info : Color.Default)">
-                        @(_transport == DlsOptionTransport.CommunicatorDirect ? "direct (communicator)" : "tunnel (panel)")
-                    </MudChip>
-                    @if (_tree is not null)
+                    @if (_devices.Any(d => d.Tree is not null))
                     {
                         <MudToggleGroup T="bool" Value="_treeView" ValueChanged="OnViewModeChanged" Size="Size.Small"
                                         Color="Color.Primary" CheckMark="false" Dense="true">
@@ -180,19 +206,20 @@
                               Margin="Margin.Dense" Variant="Variant.Outlined" Immediate="true" Style="max-width:320px;" />
             </MudStack>
 
-            @if (_treeView && _tree is not null)
+            @if (_treeView)
             {
                 @if (_treeItems.Count == 0)
                 {
-                    <MudAlert Severity="Severity.Info" Dense="true">Nothing matches the filter.</MudAlert>
+                    <MudAlert Severity="Severity.Info" Dense="true">Nothing to show: no option matches the filter and the modules switched on.</MudAlert>
                 }
                 else
                 {
                     <div style="max-height:60vh; overflow:auto;">
                         <MudTreeView T="TreeItem" Items="_treeItems" Hover="true" Dense="true" ExpandOnClick="true">
                             <ItemTemplate Context="item">
-                                <MudTreeViewItem T="TreeItem" Value="@item.Value" Items="@item.Children"
-                                                 Expanded="@item.Expanded" Expandable="@(item.Value.IsGroup)"
+                                <MudTreeViewItem T="TreeItem" Value="@item.Value" Items="@RenderedChildren(item)"
+                                                 Expanded="@item.Expanded"
+                                                 ExpandedChanged="@(open => OnExpandedChanged(item, open))" CanExpand="@(item.Value!.IsGroup)"
                                                  Icon="@(item.Value.IsGroup ? Icons.Material.Filled.Folder : null)">
                                     <BodyContent>@TreeRow(item.Value)</BodyContent>
                                 </MudTreeViewItem>
@@ -227,24 +254,17 @@
                             }
                         </CellTemplate>
                     </TemplateColumn>
+                    <PropertyColumn Property="x => x.ModuleName" Title="Module" />
                     <PropertyColumn Property="x => x.Sections" Title="Sections" />
                     <PropertyColumn Property="x => x.Length" Title="Len" />
                     <TemplateColumn Title="Value">
                         <CellTemplate>@ValueCell(context.Item)</CellTemplate>
-                    </TemplateColumn>
-                    <TemplateColumn Title="Write">
-                        <CellTemplate>@WriteCell(context.Item)</CellTemplate>
                     </TemplateColumn>
                 </Columns>
             </MudDataGrid>
             }
         </MudPaper>
     }
-    else if (_connected && _map is not null)
-    {
-        <MudAlert Severity="Severity.Info">The resolved option map defines no options.</MudAlert>
-    }
-
 </MudContainer>
 
 @code {
@@ -252,27 +272,25 @@
     private int _port = DLSProNetClient.DefaultPort;
     private bool _connecting;
     private bool _connected;
-    private bool _mapLoading;
+    private bool _loading;
+    private string _loadStatus = "";
     private string? _error;
 
     private DlsPanelSession? _session;
-    private DeviceHeader? _header;
-    private IReadOnlyList<DlsArchiveEntry> _candidates = Array.Empty<DlsArchiveEntry>();
-    private DlsArchiveEntry? _entry;
-    private DlsArchiveEntry? _manualEntry;
-    private DlsOptionMap? _map;
-    private DlsOptionAccessor? _accessor;
-    private DlsOptionTransport _transport;
+    private List<DeviceView> _devices = new();
+
+    // Modules switched off; a null slot is the device itself. Slots the panel reports as empty are
+    // governed by _showAbsent instead.
+    private readonly HashSet<(DeviceView Device, DlsModuleSlot? Slot)> _hiddenModules = new();
+    private bool _showAbsent;
 
     private List<OptionRow> _rows = new();
     private List<OptionRow> _filtered = new();
     private string _filter = "";
 
-    // Option tree (from the .vin ViewDevice): the grouping DLS presents. Null when the device has no
-    // view archive — the page then shows only the flat grid.
-    private DlsOptionTree? _tree;
-    private IReadOnlyDictionary<uint, string> _phrases = new Dictionary<uint, string>();
     private List<TreeItemData<TreeItem>> _treeItems = new();
+    // Tree nodes the user opened, so rebuilding the tree (a switch, a filter) keeps its shape.
+    private readonly HashSet<(DeviceView, OptionId?, int)> _expanded = new();
     private bool _treeView = true;
     private bool _showHidden;
     private bool _showUngrouped = true;
@@ -285,6 +303,17 @@
     private readonly CancellationTokenSource _cts = new();
 
     private static readonly TimeSpan OperationTimeout = TimeSpan.FromSeconds(10);
+
+    // Options read per step when a branch is opened. Rows fill in step by step, and a step's timeout
+    // allows for the panel refusing the batch, which makes each option its own exchange.
+    private const int BranchStep = 16;
+    private static readonly TimeSpan BranchStepTimeout = TimeSpan.FromSeconds(30);
+
+    // One operation at a time, so that waiting for another does not count towards a timeout.
+    private readonly SemaphoreSlim _panel = new(1, 1);
+
+    // A dozen or so exchanges on the largest panels, more when the panel rejects a batch.
+    private static readonly TimeSpan DiscoveryTimeout = TimeSpan.FromSeconds(60);
 
     private async Task ConnectAsync()
     {
@@ -306,17 +335,9 @@
             }
 
             _session = result.Value;
-            _header = _session.DeviceHeader;
-            _candidates = ArchiveIndex.FindCandidates(_header.DeviceType);
-            _entry = ArchiveIndex.ResolveBest(_header);
             _connected = true;
-
-            if (_entry is not null)
-                await LoadMapAsync(_entry);
-            else if (_candidates.Count == 0)
-                Snackbar.Add($"No archive matches device type 0x{_header.DeviceType:X4}.", Severity.Warning);
-            else
-                Snackbar.Add("Several archives match; choose one to load its option map.", Severity.Info);
+            _connecting = false;
+            await LoadDevicesAsync();
         }
         catch (Exception ex)
         {
@@ -349,13 +370,8 @@
                 Severity.Success);
 
             // The composite sources now serve the imported snapshots. Refresh what the page shows.
-            if (_header is not null)
-            {
-                _candidates = ArchiveIndex.FindCandidates(_header.DeviceType);
-                _entry = ArchiveIndex.ResolveBest(_header);
-                if (_entry is not null)
-                    await LoadMapAsync(_entry);
-            }
+            if (_connected)
+                await LoadDevicesAsync();
         }
         catch (OperationCanceledException)
         {
@@ -371,153 +387,294 @@
         }
     }
 
-    private async Task OnEntryChanged(DlsArchiveEntry entry)
+    // Identify every device on the connection, load each one's option map and tree, and ask the panel
+    // which modules are on its bus. Nothing here is chosen by the user.
+    private async Task LoadDevicesAsync()
     {
-        _entry = entry;
-        await LoadMapAsync(entry);
-    }
-
-    private Task<IEnumerable<DlsArchiveEntry>> SearchArchives(string value, CancellationToken token)
-    {
-        IEnumerable<DlsArchiveEntry> matches = string.IsNullOrWhiteSpace(value)
-            ? ArchiveIndex.Entries
-            : ArchiveIndex.Entries.Where(e => EntryLabel(e).Contains(value, StringComparison.OrdinalIgnoreCase));
-        return Task.FromResult(matches
-            .OrderBy(e => e.DeviceTypeId).ThenBy(e => e.FileName)
-            .Take(100)
-            .AsEnumerable());
-    }
-
-    private async Task OnManualEntryChanged(DlsArchiveEntry? entry)
-    {
-        _manualEntry = entry;
-        if (entry is null) return;
-        _entry = entry;
-        await LoadMapAsync(entry);
-    }
-
-    private async Task LoadMapAsync(DlsArchiveEntry entry)
-    {
-        _mapLoading = true;
-        _rows = new();
-        _filtered = new();
-        _treeItems = new();
-        _tree = null;
-        _phrases = new Dictionary<uint, string>();
-        _ungroupedCount = 0;
-        _map = null;
-        _accessor = null;
+        if (_session is null || _loading) return;
+        _loading = true;
+        ClearDevices();
         try
         {
-            _map = await ArchiveIndex.LoadSectionMapAsync(entry, _cts.Token);
-            if (_map is null)
+            foreach (var info in DlsModuleDiscovery.IdentifyDevices(_session.DeviceHeader, _session.PanelHeader, ArchiveIndex))
             {
-                Snackbar.Add($"No section map found for {entry.FileName}.", Severity.Warning);
-                return;
-            }
+                var device = new DeviceView(info);
+                _devices.Add(device);
+                _expanded.Add((device, null, 0));
+                if (info.Match is not { } match) continue;
 
-            // Route by module. The archive that matches the CONNECTED device is that device's own
-            // option store and is read with direct frames; any other archive loaded over this
-            // connection (e.g. the control panel behind a GS/IP communicator) is a child module reached
-            // by relaying through the panel tunnel. For a TL280 this is the difference between the
-            // communicator's own options (direct 0xE009) and the HS panel's options (tunneled 0xF1).
-            _transport = _header is not null && entry.DeviceTypeId == _header.DeviceType
-                ? DlsOptionTransport.CommunicatorDirect
-                : DlsOptionTransport.PanelTunnel;
-
-            _accessor = _session!.CreateOptionAccessor(_map, _transport);
-
-            // Join the device's option graph (.com.vin) by OptionId to type each mapped section.
-            var deviceOptions = await ArchiveIndex.LoadDeviceOptionsAsync(entry, _cts.Token);
-            var byId = deviceOptions is null
-                ? new Dictionary<OptionId, DlsOption>()
-                : deviceOptions.Options
-                    .GroupBy(o => o.Option)
-                    .ToDictionary(g => g.Key, g => g.First());
-
-            _rows = _map.Options
-                .Select(o => new OptionRow(o, Naming,
-                    byId.TryGetValue(o.Option, out var typed) ? typed : null))
-                .ToList();
-
-            // Enrich with the DSC install's choice names when a label source is configured: the named
-            // choices of each selection option, scoped to the resolved device.
-            if (Labels.IsAvailable)
-            {
-                foreach (var row in _rows)
+                device.Name = await Labels.GetDeviceLabelAsync(match.Entry, _cts.Token)
+                    ?? $"{match.Entry.DeviceType} {match.Entry.DeviceVersion}";
+                await SetLoadStatusAsync($"Loading {device.Name}…");
+                try
                 {
-                    if (row.DataType is DlsOptionDataType.Selection or DlsOptionDataType.Function)
-                    {
-                        row.SelectionChoices = await Labels.GetSelectionChoicesAsync(entry, row.Option, _cts.Token);
-                        // When named choices resolved and the value encodes numerically, default the write
-                        // field to the labelled dropdown rather than the raw-number/hex field.
-                        if (row.SelectionChoices is { Count: > 0 } && row.IsNumericTypeable)
-                            row.UseTypedInput = true;
-                    }
+                    await LoadDeviceAsync(device, match.Entry);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    device.Problem = $"could not load: {ex.Message}";
                 }
             }
-
-            // The option tree (grouping) from the .vin, plus the display text for its node phrase ids.
-            _tree = await ArchiveIndex.LoadOptionTreeAsync(entry, _cts.Token);
-            if (_tree is not null)
-            {
-                var ids = new HashSet<uint>();
-                foreach (var node in _tree.ByOption.Values)
-                {
-                    if (node.ShortPhraseId != 0) ids.Add(node.ShortPhraseId);
-                    if (node.LongPhraseId != 0) ids.Add(node.LongPhraseId);
-                }
-                if (ids.Count > 0 && Labels.IsAvailable)
-                    _phrases = await Labels.GetPhrasesAsync(entry, ids, _cts.Token);
-            }
-            _treeView = _tree is not null;
-
+            _rows = _devices.SelectMany(d => d.Rows).ToList();
+            _treeView = _devices.Any(d => d.Tree is not null);
             ApplyFilter();
         }
-        catch (Exception ex)
+        catch (OperationCanceledException)
         {
-            Snackbar.Add($"Failed to load option map: {ex.Message}", Severity.Error);
+            // Page is being disposed.
         }
         finally
         {
-            _mapLoading = false;
+            _loading = false;
         }
+    }
+
+    private async Task SetLoadStatusAsync(string status)
+    {
+        _loadStatus = status;
+        StateHasChanged();
+        await Task.Yield();
+    }
+
+    private async Task LoadDeviceAsync(DeviceView device, DlsArchiveEntry entry)
+    {
+        var map = await ArchiveIndex.LoadSectionMapAsync(entry, _cts.Token);
+        if (map is null)
+        {
+            device.Problem = "its template has no section map";
+            return;
+        }
+        if (_session is null) return;
+        var accessor = _session.CreateOptionAccessor(map, device.Info.Transport);
+        device.Accessor = accessor;
+
+        // Join the device's option graph (.com.vin) by OptionId to type each mapped section.
+        var deviceOptions = await ArchiveIndex.LoadDeviceOptionsAsync(entry, _cts.Token);
+        var byId = deviceOptions is null
+            ? new Dictionary<OptionId, DlsOption>()
+            : deviceOptions.Options
+                .GroupBy(o => o.Option)
+                .ToDictionary(g => g.Key, g => g.First());
+
+        var slots = DlsModuleDiscovery.FindSlots(map).ToHashSet();
+        device.Rows = map.Options
+            .Select(o =>
+            {
+                var slot = DlsModuleDiscovery.OwnerOf(o.Option, slots);
+                return new OptionRow(o, map.SectionNumberPrefix, Naming, byId.GetValueOrDefault(o.Option), device, slot,
+                    slot is null ? device.Name : SlotName(slot));
+            })
+            .ToList();
+
+        // The option tree (grouping) from the .vin, plus the display text for its node phrase ids.
+        device.Tree = await ArchiveIndex.LoadOptionTreeAsync(entry, _cts.Token);
+        if (device.Tree is not null)
+        {
+            foreach (var row in device.Rows)
+                row.MarkedReadOnly = device.Tree.ByOption.TryGetValue(row.Option, out var view) && view.ReadOnly;
+
+            var ids = new HashSet<uint>();
+            foreach (var node in device.Tree.ByOption.Values)
+            {
+                if (node.ShortPhraseId != 0) ids.Add(node.ShortPhraseId);
+                if (node.LongPhraseId != 0) ids.Add(node.LongPhraseId);
+            }
+            if (ids.Count > 0 && Labels.IsAvailable)
+                device.Phrases = await Labels.GetPhrasesAsync(entry, ids, _cts.Token);
+        }
+
+        // Enrich with the DSC install's choice names when a label source is configured: the named
+        // choices of each selection option, scoped to the resolved device.
+        if (Labels.IsAvailable)
+        {
+            foreach (var row in device.Rows)
+            {
+                if (row.DataType is DlsOptionDataType.Selection or DlsOptionDataType.Function)
+                {
+                    var choices = await Labels.GetSelectionChoicesAsync(entry, row.Option, _cts.Token);
+                    if (choices is { Count: > 0 })
+                        row.Codec = new DlsOptionValueCodec(row.Map, byId.GetValueOrDefault(row.Option),
+                            DlsPhraseText.ForChoices(choices, device.Tree?.ByOption.GetValueOrDefault(row.Option)?.ChoiceArguments));
+                }
+            }
+        }
+
+        if (slots.Count == 0) return;
+        await SetLoadStatusAsync($"Asking {device.Name} for its modules…");
+        using var op = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        op.CancelAfter(DiscoveryTimeout);
+        string? failure;
+        try
+        {
+            var modules = await DlsModuleDiscovery.ReadModulesAsync(map, accessor.ReadOptionsAsync, op.Token);
+            if (modules.IsSuccess)
+            {
+                device.Modules = modules.Value;
+                return;
+            }
+            failure = modules.Error!.Value.Message;
+        }
+        catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+        {
+            failure = "timed out";
+        }
+        // Unknown is not absent: list every slot so nothing is hidden on a failed read.
+        device.Modules = slots
+            .OrderBy(s => s.TypeId).ThenBy(s => s.Index)
+            .Select(s => new DlsModuleStatus(s, null, null, null)).ToList();
+        device.Problem = $"module list not read: {failure}";
+    }
+
+    private void ClearDevices()
+    {
+        _devices = new();
+        _hiddenModules.Clear();
+        _expanded.Clear();
+        _rows = new();
+        _filtered = new();
+        _treeItems = new();
+        _ungroupedCount = 0;
+    }
+
+    private bool IsShown(DeviceView device, DlsModuleSlot? slot)
+    {
+        if (_hiddenModules.Contains((device, null))) return false;
+        if (slot is null) return true;
+        return device.IsAbsent(slot) ? _showAbsent : !_hiddenModules.Contains((device, slot));
+    }
+
+    private void SetShown(DeviceView device, DlsModuleSlot? slot, bool shown)
+    {
+        if (shown) _hiddenModules.Remove((device, slot));
+        else _hiddenModules.Add((device, slot));
+        ApplyFilter();
+    }
+
+    private void OnShowAbsentChanged(bool show) { _showAbsent = show; ApplyFilter(); }
+
+    private string SlotName(DlsModuleSlot slot)
+    {
+        var name = DlsOptionNaming.Humanize(Naming.TypeName(slot.TypeId)) ?? $"Module type {slot.TypeId}";
+        return slot.Index == 0 ? name : $"{name} {slot.Index}";
+    }
+
+    private static string ModuleDetail(DlsModuleStatus module)
+    {
+        var parts = new List<string>();
+        if (module.Firmware is not null) parts.Add($"firmware {module.Firmware}");
+        if (module.ModelCode is { } model) parts.Add($"model code 0x{model:X2}");
+        return parts.Count == 0 ? "no details reported" : string.Join(" · ", parts);
     }
 
     private void ApplyFilter()
     {
-        _filtered = string.IsNullOrWhiteSpace(_filter)
-            ? _rows
-            : _rows.Where(r => r.Display.Contains(_filter, StringComparison.OrdinalIgnoreCase)
-                            || r.Code.Contains(_filter, StringComparison.OrdinalIgnoreCase)
-                            || r.Sections.Contains(_filter, StringComparison.OrdinalIgnoreCase)
-                            || (r.DataType?.ToString().Contains(_filter, StringComparison.OrdinalIgnoreCase) ?? false)).ToList();
+        _filtered = _rows.Where(r => IsShown(r.Device, r.Slot)
+            && (string.IsNullOrWhiteSpace(_filter) || LeafMatches(r.Display, r))).ToList();
         BuildTreeItems();
+    }
+
+    private void OnExpandedChanged(TreeItemData<TreeItem> item, bool open)
+    {
+        item.Expanded = open;
+        var key = item.Value!.Key;
+        if (!open)
+        {
+            _expanded.Remove(key);
+            return;
+        }
+        _expanded.Add(key);
+        // Not awaited: the branch opens at once and its values arrive as they are read.
+        _ = ReadBranchAsync(item.Value!.Leaves.Where(r => !r.IsRead && !r.Unavailable).ToList(), () => _expanded.Contains(key));
     }
 
     private void OnViewModeChanged(bool tree) => _treeView = tree;
     private void OnShowHiddenChanged(bool show) { _showHidden = show; BuildTreeItems(); }
     private void OnShowUngroupedChanged(bool show) { _showUngrouped = show; BuildTreeItems(); }
 
-    // Build the tree view items from the option tree, joining each leaf to its mapped OptionRow (for
-    // read/write). Hidden view nodes are dropped unless _showHidden; mapped options not placed anywhere
-    // in the tree are collected under a collapsible "Ungrouped" branch (dropped when _showUngrouped is
-    // off). A non-empty filter keeps only matching leaves (plus their ancestors) and expands the tree.
+    // Build one tree for the whole installation: a branch per device, holding that device's own option
+    // tree. Each leaf joins to its mapped OptionRow (for read/write). Hidden view nodes are dropped
+    // unless _showHidden, and options of modules switched off are dropped with any group left empty.
+    // Mapped options placed nowhere in the tree go under a collapsible "Ungrouped" branch (dropped when
+    // _showUngrouped is off). A filter keeps only matching leaves and their ancestors, expanded.
     private void BuildTreeItems()
+    {
+        _autoExpand = Filtering;
+        BuildDeviceBranches();
+        if (_autoExpand && _treeItems.Sum(i => i.Value!.ChildCount) > MaxAutoExpanded)
+        {
+            _autoExpand = false;
+            BuildDeviceBranches();
+        }
+    }
+
+    private void BuildDeviceBranches()
     {
         _treeItems = new();
         _ungroupedCount = 0;
-        if (_tree is null) return;
+        foreach (var device in _devices)
+        {
+            if (device.Rows.Count == 0 || !IsShown(device, null)) continue;
+            var children = BuildDeviceItems(device);
+            if (children.Count > 0)
+                _treeItems.Add(GroupItem(device.Name, (device, null, 0), children));
+        }
+    }
 
-        var rowByOption = new Dictionary<OptionId, OptionRow>();
-        foreach (var r in _rows) rowByOption.TryAdd(r.Option, r);
+    private bool Filtering => !string.IsNullOrWhiteSpace(_filter);
 
-        bool filtering = !string.IsNullOrWhiteSpace(_filter);
+    // A branch with more children than this is split into ranges, and a filter with more matches than
+    // MaxAutoExpanded leaves its branches closed: every open row is a live component on the server.
+    private const int MaxChildren = 200;
+    private const int MaxAutoExpanded = 300;
+    private bool _autoExpand;
+
+    private TreeItemData<TreeItem> GroupItem(
+        string name, (DeviceView Device, OptionId? Option, int Range) key, List<TreeItemData<TreeItem>> children)
+    {
+        int leaves = CountLeaves(children);
+        if (children.Count > MaxChildren)
+        {
+            children = children.Chunk(MaxChildren).Select((part, i) => GroupItem(
+                $"{i * MaxChildren + 1}–{i * MaxChildren + part.Length}: {part[0].Value!.Name} …",
+                (key.Device, key.Option, i + 1), part.ToList())).ToList();
+        }
+        return new()
+        {
+            Value = new TreeItem
+            {
+                Name = name, IsGroup = true, Key = key, ChildCount = leaves,
+                Leaves = children.Select(c => c.Value!.Row).OfType<OptionRow>().ToList(),
+            },
+            Children = children,
+            Expanded = _autoExpand || _expanded.Contains(key),
+        };
+    }
+
+    // A panel has tens of thousands of options and MudTreeView renders the children of closed branches
+    // too, so a closed branch is given one stand-in child: enough to show its arrow.
+    private static IReadOnlyCollection<TreeItemData<TreeItem>>? RenderedChildren(TreeItemData<TreeItem> item) =>
+        item.Expanded || item.Children is not { Count: > 0 } ? item.Children : StandIn;
+
+    private static readonly List<TreeItemData<TreeItem>> StandIn = new()
+    {
+        new() { Value = new TreeItem { Name = "…", Key = default } },
+    };
+
+    private List<TreeItemData<TreeItem>> BuildDeviceItems(DeviceView device)
+    {
+        var items = new List<TreeItemData<TreeItem>>();
+        var slots = device.Modules.Select(m => m.Slot).ToHashSet();
+
+        bool HasShownLeaf(DlsViewOptionNode node) =>
+            (!node.Hidden || _showHidden)
+            && (node.IsGroup
+                ? node.Children.Any(HasShownLeaf)
+                : IsShown(device, DlsModuleDiscovery.OwnerOf(node.Option, slots)));
 
         TreeItemData<TreeItem>? Build(DlsViewOptionNode node)
         {
             if (node.Hidden && !_showHidden) return null;
-            var name = PhraseName(node);
+            var name = PhraseName(device, node);
 
             if (node.IsGroup)
             {
@@ -527,62 +684,60 @@
                     var built = Build(c);
                     if (built is not null) children.Add(built);
                 }
-                bool nameMatch = filtering && name.Contains(_filter, StringComparison.OrdinalIgnoreCase);
-                if (filtering && children.Count == 0 && !nameMatch) return null;
-                return new TreeItemData<TreeItem>
-                {
-                    Value = new TreeItem { Name = name, IsGroup = true, ChildCount = CountLeaves(children) },
-                    Children = children,
-                    Expanded = filtering,
-                };
+                // A filter that matches only the group's own name still shows that the group exists.
+                bool nameMatch = Filtering && name.Contains(_filter, StringComparison.OrdinalIgnoreCase);
+                if (children.Count == 0 && !(nameMatch && HasShownLeaf(node))) return null;
+                return GroupItem(name, (device, node.Option, 0), children);
             }
 
-            rowByOption.TryGetValue(node.Option, out var row);
-            if (filtering && !LeafMatches(name, row)) return null;
+            if (!IsShown(device, DlsModuleDiscovery.OwnerOf(node.Option, slots))) return null;
+            device.RowByOption.TryGetValue(node.Option, out var row);
+            if (Filtering && !LeafMatches(name, row)) return null;
             return new TreeItemData<TreeItem>
             {
                 Value = new TreeItem
                 {
                     Name = name, IsGroup = false, Row = row, Kind = node.Kind,
-                    ReadOnly = node.ReadOnly, Code = CodeOf(node.Option),
+                    Key = (device, node.Option, 0), Code = CodeOf(node.Option),
                 },
             };
         }
 
-        foreach (var root in _tree.Roots)
+        foreach (var root in device.Tree?.Roots ?? Array.Empty<DlsViewOptionNode>())
         {
             var built = Build(root);
-            if (built is not null) _treeItems.Add(built);
+            if (built is not null) items.Add(built);
         }
 
-        // Ungrouped: mapped options with no place anywhere in the tree.
-        var ungrouped = _rows.Where(r => !_tree.ByOption.ContainsKey(r.Option)).ToList();
-        _ungroupedCount = ungrouped.Count;
-        if (_showUngrouped && ungrouped.Count > 0)
+        // Ungrouped: mapped options with no place anywhere in the tree (all of them without a tree).
+        var ungrouped = device.Rows
+            .Where(r => device.Tree?.ByOption.ContainsKey(r.Option) != true && IsShown(device, r.Slot))
+            .OrderBy(r => r.Option.CategoryId).ThenBy(r => r.Option.TypeId)
+            .ThenBy(r => r.Option.CategoryIndex).ThenBy(r => r.Option.TypeIndex)
+            .ToList();
+        _ungroupedCount += ungrouped.Count;
+        if (_showUngrouped)
         {
-            var leaves = new List<TreeItemData<TreeItem>>();
-            foreach (var r in ungrouped)
-            {
-                if (filtering && !LeafMatches(r.Display, r)) continue;
-                leaves.Add(new TreeItemData<TreeItem>
+            var leaves = ungrouped
+                .Where(r => !Filtering || LeafMatches(r.Display, r))
+                .Select(r => new TreeItemData<TreeItem>
                 {
-                    Value = new TreeItem { Name = r.Display, IsGroup = false, Row = r, Code = r.Code },
-                });
-            }
+                    Value = new TreeItem { Name = r.Display, IsGroup = false, Row = r, Key = (device, r.Option, 0), Code = r.Code },
+                })
+                .ToList();
             if (leaves.Count > 0)
-                _treeItems.Add(new TreeItemData<TreeItem>
-                {
-                    Value = new TreeItem { Name = "Ungrouped", IsGroup = true, ChildCount = leaves.Count },
-                    Children = leaves,
-                    Expanded = filtering,
-                });
+                items.Add(GroupItem("Ungrouped", (device, UngroupedKey, 0), leaves));
         }
+        return items;
     }
 
-    private string PhraseName(DlsViewOptionNode node)
+    // Not a real option: identifies the "Ungrouped" branch among a device's tree keys.
+    private static readonly OptionId UngroupedKey = new() { CategoryId = 0, TypeId = 0 };
+
+    private string PhraseName(DeviceView device, DlsViewOptionNode node)
     {
-        if (node.ShortPhraseId != 0 && _phrases.TryGetValue(node.ShortPhraseId, out var s) && s.Length > 0) return s;
-        if (node.LongPhraseId != 0 && _phrases.TryGetValue(node.LongPhraseId, out var l) && l.Length > 0) return l;
+        if (node.ShortPhraseId != 0 && device.Phrases.TryGetValue(node.ShortPhraseId, out var s) && s.Length > 0) return DlsPhraseText.ForOption(s, node);
+        if (node.LongPhraseId != 0 && device.Phrases.TryGetValue(node.LongPhraseId, out var l) && l.Length > 0) return DlsPhraseText.ForOption(l, node);
         return Naming.Describe(node.Option);
     }
 
@@ -616,132 +771,81 @@
         _ => Color.Default,
     };
 
+    // Read options a few at a time, showing each step's values as they arrive, for as long as wanted.
+    private async Task ReadBranchAsync(IReadOnlyList<OptionRow> rows, Func<bool> wanted)
+    {
+        foreach (var step in rows.Chunk(BranchStep))
+        {
+            if (!wanted() || step[0].Device.Accessor is not { } accessor || !_devices.Contains(step[0].Device)) return;
+            // Options on one branch share a device. One edited or read meanwhile is left alone.
+            var ok = await RunAsync("Read", step, BranchStepTimeout, async ct =>
+            {
+                var result = await accessor.ReadOptionsAsync(step.Where(r => !r.Changed).Select(r => r.Option), ct);
+                if (result.IsFailure) return result.Error!.Value.Message;
+                foreach (var row in step.Where(r => !r.Changed))
+                {
+                    if (result.Value.TryGetValue(row.Option, out var bytes)) row.SetFromPanel(bytes);
+                    else row.Unavailable = true;
+                }
+                return null;
+            });
+            if (!ok) return;
+        }
+    }
+
     private async Task ReadRowAsync(OptionRow row)
     {
-        if (_accessor is null) return;
-        row.Busy = true;
-        StateHasChanged();
-        try
+        if (row.Device.Accessor is not { } accessor) return;
+        await RunAsync("Read", new[] { row }, OperationTimeout, async ct =>
         {
-            using var op = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
-            op.CancelAfter(OperationTimeout);
-
-            var result = await _accessor.ReadOptionAsync(row.Option, op.Token);
-            if (result.IsSuccess)
-            {
-                row.ValueBytes = result.Value;
-                row.ValueHex = ToHex(result.Value);
-                if (string.IsNullOrEmpty(row.EditHex)) row.EditHex = row.ValueHex;
-                if (string.IsNullOrEmpty(row.EditValue) && (row.Decoded ?? row.DecodedText) is { } d) row.EditValue = d;
-                if (row.DataType is DlsOptionDataType.Bool) row.BoolOn = result.Value.Any(b => b != 0);
-            }
-            else
-            {
-                Snackbar.Add($"Read failed: {result.Error!.Value.Message}", Severity.Error);
-            }
-        }
-        catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
-        {
-            Snackbar.Add($"Read timed out after {OperationTimeout.TotalSeconds:0}s — the panel did not respond.", Severity.Error);
-        }
-        catch (OperationCanceledException)
-        {
-            // Page is being disposed; the circuit is gone — nothing to report.
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"Read error: {ex.Message}", Severity.Error);
-        }
-        finally
-        {
-            row.Busy = false;
-        }
+            var result = await accessor.ReadOptionAsync(row.Option, ct);
+            if (result.IsFailure) return result.Error!.Value.Message;
+            row.SetFromPanel(result.Value);
+            return null;
+        });
     }
 
     private async Task WriteRowAsync(OptionRow row)
     {
-        if (_accessor is null) return;
-
-        byte[]? bytes;
-        if (row.DataType is DlsOptionDataType.Bool)
-        {
-            // Enabled = 0xFF across the value; the accessor masks it to this option's bit(s) when the
-            // section is bit-masked, so neighbouring toggles in a shared byte are left untouched.
-            bytes = new byte[row.Length];
-            if (row.BoolOn) Array.Fill(bytes, (byte)0xFF);
-        }
-        else if (row.CanTypeValue && row.UseTypedInput && row.IsNumericTypeable)
-        {
-            if (!long.TryParse(row.EditValue?.Trim(), out var value))
-            {
-                Snackbar.Add("Enter a whole number.", Severity.Error);
-                return;
-            }
-            bytes = DlsValueCodec.Encode(value, row.NumberType!.Value);
-            if (bytes is null)
-            {
-                Snackbar.Add("Value does not fit this option's type.", Severity.Error);
-                return;
-            }
-        }
-        else if (row.CanTypeValue && row.UseTypedInput && row.IsTextTypeable)
-        {
-            bytes = DlsStringCodec.Encode(row.EditValue ?? "", row.Encoding!);
-            if (bytes is null)
-            {
-                Snackbar.Add("That text can't be encoded for this option; use the hex field.", Severity.Error);
-                return;
-            }
-            bytes = PadToSectionLength(bytes, row.Length, row.Encoding!);
-            if (bytes is null)
-            {
-                Snackbar.Add($"Value is too long for this option (max {row.Length} byte(s)).", Severity.Error);
-                return;
-            }
-        }
-        else
-        {
-            bytes = FromHex(row.EditHex);
-            if (bytes is null)
-            {
-                Snackbar.Add("Value must be hex bytes (e.g. '0A 1F' or '0a1f').", Severity.Error);
-                return;
-            }
-        }
-        if (bytes.Length != row.Length)
-        {
-            Snackbar.Add($"Value must be {row.Length} byte(s); got {bytes.Length}.", Severity.Error);
-            return;
-        }
+        if (row.Busy || row.Device.Accessor is not { } accessor || row.Encode() is not { } bytes) return;
 
         var ok = await DialogService.ShowMessageBox(
             "Write to panel",
-            $"Write {ToHex(bytes)} ({bytes.Length} byte(s)) to {row.Display}? This changes the panel's configuration.",
+            $"Change {row.Display} on {row.Device.Name} from {row.Describe(row.PanelValue)} to {row.Describe(row.Value)}?",
             yesText: "Write", cancelText: "Cancel");
         if (ok != true) return;
 
-        row.Busy = true;
+        await RunAsync("Write", new[] { row }, OperationTimeout, async ct =>
+        {
+            var result = await accessor.WriteOptionAsync(row.Option, bytes, ct);
+            if (result.IsFailure) return result.Error!.Value.Message;
+            row.SetFromPanel(bytes);
+            Snackbar.Add($"{row.Display} written.", Severity.Success);
+            return null;
+        });
+    }
+
+    // Run one exchange with the panel, with its rows marked busy; it returns why it failed, or null.
+    private async Task<bool> RunAsync(
+        string what, IReadOnlyList<OptionRow> rows, TimeSpan timeout, Func<CancellationToken, Task<string?>> exchange)
+    {
+        foreach (var row in rows) row.Busy = true;
         StateHasChanged();
+        bool entered = false;
         try
         {
+            await _panel.WaitAsync(_cts.Token);
+            entered = true;
             using var op = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
-            op.CancelAfter(OperationTimeout);
-
-            var result = await _accessor.WriteOptionAsync(row.Option, bytes, op.Token);
-            if (result.IsSuccess)
-            {
-                row.ValueBytes = bytes;
-                row.ValueHex = ToHex(bytes);
-                Snackbar.Add("Write acknowledged.", Severity.Success);
-            }
-            else
-            {
-                Snackbar.Add($"Write failed: {result.Error!.Value.Message}", Severity.Error);
-            }
+            op.CancelAfter(timeout);
+            var problem = await exchange(op.Token);
+            if (problem is null) return true;
+            // After a disconnect the rows are gone from the page, and so is the point of reporting this.
+            if (_connected) Snackbar.Add($"{what} failed: {problem}", Severity.Error);
         }
         catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
         {
-            Snackbar.Add($"Write timed out after {OperationTimeout.TotalSeconds:0}s — the panel did not respond.", Severity.Error);
+            Snackbar.Add($"{what} timed out after {timeout.TotalSeconds:0}s — the panel did not respond.", Severity.Error);
         }
         catch (OperationCanceledException)
         {
@@ -749,12 +853,15 @@
         }
         catch (Exception ex)
         {
-            Snackbar.Add($"Write error: {ex.Message}", Severity.Error);
+            if (_connected) Snackbar.Add($"{what} error: {ex.Message}", Severity.Error);
         }
         finally
         {
-            row.Busy = false;
+            if (entered) _panel.Release();
+            foreach (var row in rows) row.Busy = false;
+            if (!_cts.IsCancellationRequested) StateHasChanged();
         }
+        return false;
     }
 
     private async Task PingAsync()
@@ -765,7 +872,7 @@
             using var op = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
             op.CancelAfter(OperationTimeout);
 
-            var result = await _session.PingAsync(_transport, op.Token);
+            var result = await _session.PingAsync(_devices.FirstOrDefault()?.Info.Transport ?? DlsOptionTransport.CommunicatorDirect, op.Token);
             Snackbar.Add(result.IsSuccess ? "Panel responded." : $"Ping failed: {result.Error!.Value.Message}",
                 result.IsSuccess ? Severity.Success : Severity.Error);
         }
@@ -787,18 +894,7 @@
     {
         await SafeDisposeSessionAsync();
         _connected = false;
-        _header = null;
-        _candidates = Array.Empty<DlsArchiveEntry>();
-        _entry = null;
-        _manualEntry = null;
-        _map = null;
-        _accessor = null;
-        _rows = new();
-        _filtered = new();
-        _treeItems = new();
-        _tree = null;
-        _phrases = new Dictionary<uint, string>();
-        _ungroupedCount = 0;
+        ClearDevices();
         _error = null;
     }
 
@@ -811,33 +907,38 @@
         }
     }
 
-    // One tree row: a group (bold name + leaf count) or a leaf (name + code, then the shared value/write
-    // controls when it maps to an option, else a "view only" note). Read-only view nodes show the value
-    // but no write field.
+    // One tree row: a group (bold name, leaf count, and a button to read the options in it) or a leaf
+    // (section numbers and name, then its value when it maps to an option, else a "view only" note). The
+    // internal option code is only a tooltip: beside the section numbers it would read as one of them.
     private RenderFragment<TreeItem> TreeRow => item =>
         @<div style="display:flex; align-items:center; gap:12px; width:100%; flex-wrap:wrap;">
             @if (item.IsGroup)
             {
                 <MudText Typo="Typo.body2" Style="font-weight:600;">@item.Name</MudText>
                 <MudText Typo="Typo.caption" Class="mud-text-secondary">@item.ChildCount option@(item.ChildCount == 1 ? "" : "s")</MudText>
+                @if (item.Leaves.Count > 0)
+                {
+                    <div @onclick:stopPropagation="true">
+                        <MudTooltip Text="Read all of these again, except those with unwritten changes">
+                            <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" aria-label="Read this group"
+                                           Disabled="@item.Leaves.Any(r => r.Busy)"
+                                           OnClick="@(() => ReadBranchAsync(item.Leaves, () => true))" />
+                        </MudTooltip>
+                    </div>
+                }
             }
             else
             {
-                <MudStack Spacing="0" Style="min-width:220px;">
+                <div style="display:flex; align-items:baseline; gap:12px; min-width:420px;" title="@($"Option {item.Code}")">
+                    @if (item.Row is { Sections.Length: > 0 })
+                    {
+                        <MudText Typo="Typo.body2" Class="mud-text-secondary" Style="font-family:monospace; white-space:nowrap; min-width:20ch;">@item.Row.Sections</MudText>
+                    }
                     <MudText Typo="Typo.body2">@item.Name</MudText>
-                    <MudText Typo="Typo.caption" Class="mud-text-secondary" Style="font-family:monospace;">@item.Code</MudText>
-                </MudStack>
+                </div>
                 @if (item.Row is { } row)
                 {
                     @ValueCell(row)
-                    @if (item.ReadOnly)
-                    {
-                        <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Default">read-only</MudChip>
-                    }
-                    else
-                    {
-                        @WriteCell(row)
-                    }
                 }
                 else
                 {
@@ -846,100 +947,9 @@
             }
         </div>;
 
-    // The value column (read button + decoded value), shared by the flat grid and the tree.
+    // The value control, shared by the flat grid and the tree.
     private RenderFragment<OptionRow> ValueCell => row =>
-        @<MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
-            <MudIconButton Icon="@Icons.Material.Filled.Download" Size="Size.Small"
-                           Disabled="@row.Busy" OnClick="@(() => ReadRowAsync(row))" />
-            @if (row.DataType is DlsOptionDataType.Ascii)
-            {
-                @* A string field shows its decoded text, never raw bytes — the bytes are in the logs. *@
-                @if (row.ValueBytes is null)
-                {
-                    <MudText Typo="Typo.body2" Class="mud-text-secondary">—</MudText>
-                }
-                else if (row.DecodedText is { } t)
-                {
-                    <MudText Typo="Typo.body2">@(t.Length == 0 ? "(empty)" : t)</MudText>
-                }
-                else if (row.Encoding is null)
-                {
-                    <MudText Typo="Typo.caption" Class="mud-text-secondary">re-import from DLS to decode</MudText>
-                }
-                else
-                {
-                    <MudText Typo="Typo.caption" Class="mud-text-secondary">not decoded</MudText>
-                }
-            }
-            else
-            {
-                <MudText Typo="Typo.body2" Style="font-family:monospace;">@(row.ValueHex ?? "—")</MudText>
-                @if (row.DecodedDisplay is { } decoded)
-                {
-                    <MudText Typo="Typo.caption" Class="mud-text-secondary">= @decoded</MudText>
-                }
-            }
-        </MudStack>;
-
-    // The write column (edit field + write button), shared by the flat grid and the tree.
-    private RenderFragment<OptionRow> WriteCell => row =>
-        @<MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
-            @if (row.DataType is DlsOptionDataType.Bool)
-            {
-                @* A bool is an on/off switch. Enabled writes 0xFF across the value; for a bit-masked
-                   option the accessor applies the section mask, so only this option's bit(s) change. *@
-                <MudSwitch T="bool" @bind-Value="row.BoolOn" Color="Color.Primary"
-                           Label="@(row.BoolOn ? "Enabled" : "Disabled")" />
-            }
-            else if (row.DataType is DlsOptionDataType.Ascii)
-            {
-                @if (row.IsTextTypeable)
-                {
-                    <MudTextField T="string" @bind-Value="row.EditValue" Margin="Margin.Dense"
-                                  Variant="Variant.Outlined" Placeholder="text" Style="min-width:120px;" />
-                }
-                else
-                {
-                    <MudTextField T="string" @bind-Value="row.EditHex" Margin="Margin.Dense"
-                                  Variant="Variant.Outlined" Placeholder="hex"
-                                  Style="min-width:120px; font-family:monospace;" />
-                }
-            }
-            else
-            {
-                @if (row.CanTypeValue && row.UseTypedInput && row.SelectionChoices is { Count: > 0 } choices && row.IsNumericTypeable)
-                {
-                    @* A selection with named choices: pick the labelled value; it writes through the same
-                       numeric encode path as the typed number field (the chosen choice's raw value). *@
-                    <MudSelect T="string" @bind-Value="row.EditValue" Margin="Margin.Dense" Dense="true"
-                               Variant="Variant.Outlined" Placeholder="choose" Style="min-width:160px;">
-                        @foreach (var choice in choices)
-                        {
-                            <MudSelectItem T="string" Value="@choice.Value.ToString()">@choice.Label (@choice.Value)</MudSelectItem>
-                        }
-                    </MudSelect>
-                }
-                else if (row.CanTypeValue && row.UseTypedInput)
-                {
-                    <MudTextField T="string" @bind-Value="row.EditValue" Margin="Margin.Dense"
-                                  Variant="Variant.Outlined" Placeholder="number" Style="min-width:120px;" />
-                }
-                else
-                {
-                    <MudTextField T="string" @bind-Value="row.EditHex" Margin="Margin.Dense"
-                                  Variant="Variant.Outlined" Placeholder="hex"
-                                  Style="min-width:120px; font-family:monospace;" />
-                }
-                @if (row.CanTypeValue)
-                {
-                    <MudIconButton Icon="@Icons.Material.Filled.SwapHoriz" Size="Size.Small"
-                                   Title="@(row.UseTypedInput ? "Switch to hex" : "Switch to typed value")"
-                                   OnClick="@(() => row.UseTypedInput = !row.UseTypedInput)" />
-                }
-            }
-            <MudIconButton Icon="@Icons.Material.Filled.Upload" Size="Size.Small"
-                           Color="Color.Primary" Disabled="@row.Busy" OnClick="@(() => WriteRowAsync(row))" />
-        </MudStack>;
+        @<OptionValueEditor @key="row" State="row" OnRead="@(() => ReadRowAsync(row))" OnWrite="@(() => WriteRowAsync(row))" />;
 
     // A terse OptionId code (C/T/P), shown as the monospace sub-line under each option's name. Shared by
     // the flat grid rows and the tree's row-less leaves.
@@ -959,42 +969,6 @@
         return sb.ToString();
     }
 
-    private static string EntryLabel(DlsArchiveEntry? e) => e is null
-        ? ""
-        : $"{e.FileName} — {e.DeviceType} {e.DeviceVersion}{(string.IsNullOrEmpty(e.DeviceVariant) ? "" : $" [{e.DeviceVariant}]")}";
-
-    private static string HexCompact(byte[]? bytes) =>
-        bytes is null || bytes.Length == 0 ? "—" : Convert.ToHexString(bytes);
-
-    private static string ToHex(byte[] bytes) =>
-        bytes.Length == 0 ? "" : string.Join(" ", bytes.Select(b => b.ToString("X2")));
-
-    // Pad an encoded text value out to the section's fixed field length (right-pad: space for a code
-    // page, 0xFF for BCD), or null when it is already too long. IPv4 is 4 bytes and needs no padding.
-    private static byte[]? PadToSectionLength(byte[] bytes, int length, DlsStringEncoding enc)
-    {
-        if (bytes.Length > length) return null;
-        if (bytes.Length == length) return bytes;
-        byte pad = enc.Kind switch
-        {
-            DlsEncodingKind.Bcd or DlsEncodingKind.FirmwareBcd or DlsEncodingKind.HardwareBcd => 0xFF,
-            _ => 0x20,
-        };
-        var field = new byte[length];
-        Array.Copy(bytes, field, bytes.Length);
-        for (int i = bytes.Length; i < length; i++) field[i] = pad;
-        return field;
-    }
-
-    private static byte[]? FromHex(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return null;
-        var compact = new string(text.Where(c => !char.IsWhiteSpace(c)).ToArray());
-        if (compact.Length % 2 != 0) return null;
-        try { return Convert.FromHexString(compact); }
-        catch (FormatException) { return null; }
-    }
-
     public async ValueTask DisposeAsync()
     {
         _cts.Cancel();
@@ -1002,33 +976,91 @@
         _cts.Dispose();
     }
 
+    // One device on the connection with everything loaded for it.
+    private sealed class DeviceView
+    {
+        private List<OptionRow> _rows = new();
+        private IReadOnlyList<DlsModuleStatus> _modules = Array.Empty<DlsModuleStatus>();
+        private HashSet<DlsModuleSlot> _absent = new();
+
+        public DeviceView(DlsConnectedDevice info)
+        {
+            Info = info;
+            Name = $"{info.Role} 0x{info.Header.DeviceType:X4}";
+        }
+
+        public DlsConnectedDevice Info { get; }
+        public string Name { get; set; }
+        public string? Problem { get; set; }
+        public DlsOptionAccessor? Accessor { get; set; }
+        public DlsOptionTree? Tree { get; set; }
+        public IReadOnlyDictionary<uint, string> Phrases { get; set; } = new Dictionary<uint, string>();
+        public Dictionary<OptionId, OptionRow> RowByOption { get; } = new();
+
+        public List<OptionRow> Rows
+        {
+            get => _rows;
+            set
+            {
+                _rows = value;
+                RowByOption.Clear();
+                foreach (var row in value) RowByOption.TryAdd(row.Option, row);
+            }
+        }
+
+        public IReadOnlyList<DlsModuleStatus> Modules
+        {
+            get => _modules;
+            set
+            {
+                _modules = value;
+                _absent = value.Where(m => m.Installed == false).Select(m => m.Slot).ToHashSet();
+            }
+        }
+
+        public bool IsAbsent(DlsModuleSlot slot) => _absent.Contains(slot);
+    }
+
     // One node in the tree view: a group (with a leaf count) or a leaf. A leaf carries the mapped
     // OptionRow for read/write when the option is in this device's section map, else null (view only).
     private sealed class TreeItem
     {
         public string Name { get; set; } = "";
+        public required (DeviceView Device, OptionId? Option, int Range) Key { get; init; }
         public bool IsGroup { get; set; }
         public int ChildCount { get; set; }
         public string Code { get; set; } = "";
         public OptionRow? Row { get; set; }
         public DlsViewOptionKind Kind { get; set; }
-        public bool ReadOnly { get; set; }
+
+        /// <summary>For a group, the options directly in it.</summary>
+        public IReadOnlyList<OptionRow> Leaves { get; init; } = Array.Empty<OptionRow>();
     }
 
-    private sealed class OptionRow
+    private sealed class OptionRow : OptionValueState
     {
-        public OptionRow(OptionSectionMap option, IDlsOptionNaming naming, DlsOption? typed)
+        public OptionRow(OptionSectionMap option, string sectionPrefix, IDlsOptionNaming naming, DlsOption? typed,
+            DeviceView device, DlsModuleSlot? slot, string moduleName)
+            : base(new DlsOptionValueCodec(option, typed))
         {
+            Map = option;
+            Device = device;
+            Slot = slot;
+            ModuleName = moduleName;
             Option = option.Option;
             Length = option.Sections.Sum(s => s.Length);
             Display = naming.Describe(option.Option);
             Code = CodeOf(option.Option);
-            Sections = string.Join("  ", option.Sections.Select(DescribeSection));
+            Sections = DlsSectionText.Describe(option, sectionPrefix);
             DataType = typed?.DataType;
-            NumberType = typed?.NumberType;
-            Encoding = typed?.Encoding;
-            UseTypedInput = CanTypeValue;
         }
+
+        public OptionSectionMap Map { get; }
+        public DeviceView Device { get; }
+
+        /// <summary>The module on the device's bus this option belongs to, or null for the device itself.</summary>
+        public DlsModuleSlot? Slot { get; }
+        public string ModuleName { get; }
 
         public OptionId Option { get; }
         public int Length { get; }
@@ -1036,106 +1068,5 @@
         public string Code { get; }
         public string Sections { get; }
         public DlsOptionDataType? DataType { get; }
-        public DlsNumberType? NumberType { get; }
-
-        /// <summary>For a string option, how its value field is encoded; else null.</summary>
-        public DlsStringEncoding? Encoding { get; }
-
-        /// <summary>The DSC install's named choices for a selection option (value → name), when available; else null.</summary>
-        public IReadOnlyList<DlsSelectionChoice>? SelectionChoices { get; set; }
-
-        public string? ValueHex { get; set; }
-        public byte[]? ValueBytes { get; set; }
-        public string EditHex { get; set; } = "";
-        public string EditValue { get; set; } = "";
-
-        /// <summary>The write-field state for a bool option's on/off switch.</summary>
-        public bool BoolOn { get; set; }
-
-        public bool Busy { get; set; }
-
-        /// <summary>
-        /// A numeric/selection option whose NumberType codec width matches the mapped section length:
-        /// its value can be entered as a number and encoded by that codec.
-        /// </summary>
-        public bool IsNumericTypeable =>
-            NumberType is { } nt
-            && DataType is DlsOptionDataType.UInt or DlsOptionDataType.Selection or DlsOptionDataType.Function
-            && DlsValueCodec.ByteSize(nt) == Length;
-
-        /// <summary>A string option whose encoding round-trips, so its value can be entered as text.</summary>
-        public bool IsTextTypeable =>
-            DataType is DlsOptionDataType.Ascii && DlsStringCodec.CanEncode(Encoding);
-
-        /// <summary>Whether a value can be entered typed (number or text) rather than as raw hex.</summary>
-        public bool CanTypeValue => IsNumericTypeable || IsTextTypeable;
-
-        /// <summary>When CanTypeValue, whether the write field takes a typed value (else raw hex).</summary>
-        public bool UseTypedInput { get; set; }
-
-        /// <summary>The last read value decoded per its NumberType, for numeric/selection options; else null.</summary>
-        public string? Decoded
-        {
-            get
-            {
-                if (ValueBytes is null || NumberType is not { } nt) return null;
-                if (DataType is not (DlsOptionDataType.UInt or DlsOptionDataType.Selection or DlsOptionDataType.Function))
-                    return null;
-                return DlsValueCodec.TryDecode(ValueBytes, nt, out var value) ? value.ToString() : null;
-            }
-        }
-
-        /// <summary>The last read value decoded as text via its string encoding, for Ascii options; else null.</summary>
-        public string? DecodedText
-        {
-            get
-            {
-                if (ValueBytes is null || DataType is not DlsOptionDataType.Ascii || Encoding is not { } enc)
-                    return null;
-                return DlsStringCodec.TryDecode(ValueBytes, enc, out var text) ? text : null;
-            }
-        }
-
-        /// <summary>
-        /// The decoded value for display beside the raw hex: a selection choice name (with its raw value)
-        /// when the label source resolved one, else the decoded number; decoded text for a string option;
-        /// enabled/disabled for a bool. Null (hex only) for anything not decodable.
-        /// </summary>
-        public string? DecodedDisplay
-        {
-            get
-            {
-                var decoded = Decoded;
-                if (decoded is not null)
-                {
-                    if (SelectionChoices is { Count: > 0 } choices && long.TryParse(decoded, out var v))
-                    {
-                        var match = choices.FirstOrDefault(c => c.Value == v);
-                        if (match is not null) return $"{match.Label} ({v})";
-                    }
-                    return decoded;
-                }
-
-                if (DecodedText is { } text)
-                    return text.Length == 0 ? "(empty)" : $"\u201c{text}\u201d";
-
-                if (DataType is DlsOptionDataType.Bool && ValueBytes is { Length: > 0 } bytes)
-                    return bytes.Any(b => b != 0) ? "enabled" : "disabled";
-
-                return null;
-            }
-        }
-
-        // DSC program-section numbers, as DLS shows them: the stored ushort is the decimal section
-        // number. Index/module/virtual stay as de-emphasised annotations, shown only when non-default.
-        private static string DescribeSection(MappedSection s)
-        {
-            var nums = string.Join(",", s.SectionNumbers.Select(n => n.ToString()));
-            var tag = $"[{nums}";
-            if (s.Index != 0) tag += $" i{s.Index}";
-            if (s.ModuleNumber != 0) tag += $" m{s.ModuleNumber}";
-            if (s.Virtual) tag += " v";
-            return tag + "]";
-        }
     }
 }

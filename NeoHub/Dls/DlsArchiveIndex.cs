@@ -27,53 +27,54 @@ public sealed class DlsArchiveIndex : IDlsArchiveIndex
     public IReadOnlyList<DlsArchiveEntry> FindCandidates(ushort deviceType) =>
         FindCandidates(Entries, deviceType);
 
-    public DlsArchiveEntry? ResolveBest(DeviceHeader header) =>
-        ResolveBest(Entries, header.DeviceType, header.SoftwareVersion);
+    public DlsArchiveMatch? ResolveBest(DeviceHeader header) =>
+        ResolveBest(Entries, header);
 
     /// <summary>Pure candidate filter: every entry whose device type id matches.</summary>
     public static IReadOnlyList<DlsArchiveEntry> FindCandidates(
         IReadOnlyList<DlsArchiveEntry> entries, ushort deviceType) =>
         entries.Where(e => e.DeviceTypeId == deviceType).ToList();
 
+    /// <inheritdoc cref="ResolveBest(IReadOnlyList{DlsArchiveEntry}, ushort, byte, byte)"/>
+    public static DlsArchiveMatch? ResolveBest(IReadOnlyList<DlsArchiveEntry> entries, DeviceHeader header) =>
+        ResolveBest(entries, header.DeviceType, header.SoftwareVersion, header.ApprovalID);
+
+    // tblDevice.fldDeviceApprovalID of every CP-01 (SIA false-alarm-reduction) variant in the DLS database.
+    private const byte Cp01Approval = 2;
+
     /// <summary>
-    /// Pure best-match: the one entry for the device type, narrowing by the panel's software
-    /// version when several archives share the type, and collapsing archives that differ only by
-    /// market/approval variant but reference the same section map. Returns null when nothing
-    /// matches the type or genuinely distinct maps remain.
+    /// Pure best-match: device type, then software version, then variant. A header's software version is
+    /// the archive's version id (confirmed on captures: a TL280 reports 0x54 = v5.4, an HS2032 0x13 =
+    /// v1.3). With no archive for that version, the newest older one is used, else the oldest, and the
+    /// match is marked inexact. Among variants, approval 2 selects CP-01; otherwise the general variant
+    /// is preferred over customer-specific ones. Null only when no archive has the type.
     /// </summary>
-    /// <remarks>
-    /// The panel reports a software version/revision while an archive carries a single version
-    /// id; the exact relationship is not yet pinned, so the software version is used only to
-    /// narrow an otherwise ambiguous set. In a real install most ties are variants of one model
-    /// (NA, CP-01, STND, …) that share a single <c>.sec.bin</c>, so those resolve; cases that
-    /// still point at different maps are left to an explicit choice over
-    /// <see cref="FindCandidates(ushort)"/>.
-    /// </remarks>
-    public static DlsArchiveEntry? ResolveBest(
-        IReadOnlyList<DlsArchiveEntry> entries, ushort deviceType, byte softwareVersion)
+    public static DlsArchiveMatch? ResolveBest(
+        IReadOnlyList<DlsArchiveEntry> entries, ushort deviceType, byte softwareVersion, byte approvalId = 0)
     {
         var candidates = FindCandidates(entries, deviceType);
         if (candidates.Count == 0)
             return null;
 
-        var narrowed = candidates;
-        if (candidates.Count > 1)
-        {
-            var byVersion = candidates.Where(e => e.DeviceVersionId == softwareVersion).ToList();
-            if (byVersion.Count > 0)
-                narrowed = byVersion;
-        }
+        var atOrBelow = candidates.Where(e => e.DeviceVersionId <= softwareVersion).ToList();
+        byte version = atOrBelow.Count > 0
+            ? atOrBelow.Max(e => e.DeviceVersionId)
+            : candidates.Min(e => e.DeviceVersionId);
 
-        if (narrowed.Count == 1)
-            return narrowed[0];
+        var entry = candidates
+            .Where(e => e.DeviceVersionId == version)
+            .OrderBy(e => VariantRank(e.DeviceVariant, approvalId))
+            .ThenBy(e => e.DeviceVariant, StringComparer.OrdinalIgnoreCase)
+            .First();
+        return new DlsArchiveMatch(entry, version == softwareVersion);
+    }
 
-        // Several remain, typically only market/approval variants. If they all reference the same
-        // section map they are equivalent for reading and writing options, so take the first.
-        var distinctMaps = narrowed
-            .Select(e => e.SectionNumberMapName)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Count();
-        return distinctMaps == 1 ? narrowed[0] : null;
+    private static int VariantRank(string? variant, byte approvalId)
+    {
+        bool cp01 = string.Equals(variant, "CP-01", StringComparison.OrdinalIgnoreCase);
+        if (cp01)
+            return approvalId == Cp01Approval ? 0 : 3;
+        return variant is null or "" or "STND" or "NA" ? 1 : 2;
     }
 
     public async Task<DlsOptionMap?> LoadSectionMapAsync(DlsArchiveEntry entry, CancellationToken ct = default)

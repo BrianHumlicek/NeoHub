@@ -26,6 +26,12 @@ internal interface IDLSProNetSession : IAsyncDisposable
     /// <summary>The panel's device header, parsed from its first cleartext message.</summary>
     DeviceHeader DeviceHeader { get; }
 
+    /// <summary>
+    /// The header the bridged panel returned through the relay during bring-online, which identifies the
+    /// panel behind a communicator; null when the panel has not answered.
+    /// </summary>
+    DeviceHeader? OnlineHeader => null;
+
     /// <summary>True once a session key was derived from the header and encryption is active.</summary>
     bool EncryptionActive { get; }
 

@@ -33,7 +33,9 @@ internal sealed class SnapshotIndex
     // v4: each payload now carries the option tree (DevicePayload.Tree) and the display text for its
     // node phrase ids (DevicePayload.Phrases), so the Installer Console shows DLS's grouping standalone;
     // a v3 store must be re-imported to populate them.
-    public const int CurrentSchemaVersion = 4;
+    // v5: what is needed to show and write every option as a plain value: map transforms, string padding,
+    // bool states and date/time layouts; a v4 store must be re-imported to populate them.
+    public const int CurrentSchemaVersion = 5;
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public List<DeviceEntry> Devices { get; set; } = new();
@@ -85,6 +87,8 @@ internal sealed class SnapshotTree
     public string DeviceVersion { get; set; } = "";
     public string DeviceVariant { get; set; } = "";
     public List<SnapshotTreeNode> Nodes { get; set; } = new();
+    /// <summary>Display-text arguments of selection choices, shared by the nodes that index into it.</summary>
+    public List<Dictionary<int, IReadOnlyList<string>>> ChoiceArguments { get; set; } = new();
     public List<int> Roots { get; set; } = new();
 }
 
@@ -94,6 +98,9 @@ internal sealed class SnapshotTreeNode
     public DlsViewOptionKind Kind { get; set; }
     public uint Short { get; set; }
     public uint Long { get; set; }
+    public IReadOnlyList<short>? Offsets { get; set; }
+    /// <summary>Index into <see cref="SnapshotTree.ChoiceArguments"/>.</summary>
+    public int? ChoiceArguments { get; set; }
     public bool ReadOnly { get; set; }
     public bool Hidden { get; set; }
     public List<int> Children { get; set; } = new();
@@ -107,12 +114,16 @@ internal sealed class SnapshotCommands
     public ushort IsDefault { get; set; }
     public ushort ResetToDefault { get; set; }
     public ushort IsDefaultResponse { get; set; }
+
+    /// <summary>See <see cref="DlsOptionMap.SectionNumberPrefix"/>; null in a store imported before it was kept.</summary>
+    public string? SectionNumberPrefix { get; set; }
 }
 
 internal sealed class SnapshotMappedOption
 {
     public SnapshotOptionId Option { get; set; } = new();
     public List<SnapshotSection> Sections { get; set; } = new();
+    public List<DlsByteTransform>? Transforms { get; set; }
 }
 
 internal sealed class SnapshotSection
@@ -131,6 +142,8 @@ internal sealed class SnapshotOption
     public SnapshotOptionId Option { get; set; } = new();
     public DlsOptionDataType DataType { get; set; }
     public DlsNumberType? NumberType { get; set; }
+    public DlsBoolStates? BoolStates { get; set; }
+    public DlsDateTimeFormat? DateTimeFormat { get; set; }
 
     /// <summary>For a string option, its value encoding; null for other types (and for pre-v3 blobs).</summary>
     public SnapshotStringEncoding? Encoding { get; set; }
@@ -148,6 +161,10 @@ internal sealed class SnapshotStringEncoding
     public List<byte>? SpecialBytes { get; set; }
     public List<char>? SpecialChars { get; set; }
     public List<SnapshotMixedSegment>? Mixed { get; set; }
+    public char? Pad { get; set; }
+    public bool PadLeft { get; set; }
+    public bool FixedLength { get; set; }
+    public bool OddLength { get; set; }
 }
 
 /// <summary>Serializable mirror of <see cref="DlsMixedSegment"/>.</summary>
@@ -253,6 +270,7 @@ internal static class SnapshotMapping
         IsDefault = map.IsDefaultCommand,
         ResetToDefault = map.ResetToDefaultCommand,
         IsDefaultResponse = map.IsDefaultResponseCommand,
+        SectionNumberPrefix = map.SectionNumberPrefix,
     };
 
     public static List<SnapshotMappedOption> ToMapOptions(DlsOptionMap map) =>
@@ -260,6 +278,7 @@ internal static class SnapshotMapping
         {
             Option = ToDto(o.Option),
             Sections = o.Sections.Select(ToDto).ToList(),
+            Transforms = o.Transforms.Count == 0 ? null : o.Transforms.ToList(),
         }).ToList();
 
     public static DlsOptionMap ToOptionMap(DevicePayload p) => new()
@@ -270,10 +289,12 @@ internal static class SnapshotMapping
         IsDefaultCommand = p.Commands.IsDefault,
         ResetToDefaultCommand = p.Commands.ResetToDefault,
         IsDefaultResponseCommand = p.Commands.IsDefaultResponse,
+        SectionNumberPrefix = p.Commands.SectionNumberPrefix ?? "",
         Options = p.Map.Select(o => new OptionSectionMap
         {
             Option = FromDto(o.Option),
             Sections = o.Sections.Select(FromDto).ToList(),
+            Transforms = o.Transforms ?? new List<DlsByteTransform>(),
         }).ToList(),
     };
 
@@ -307,6 +328,8 @@ internal static class SnapshotMapping
             DataType = o.DataType,
             NumberType = o.NumberType,
             Encoding = FromDto(o.Encoding),
+            BoolStates = o.BoolStates,
+            DateTimeFormat = o.DateTimeFormat,
         }).ToList(),
     };
 
@@ -316,6 +339,8 @@ internal static class SnapshotMapping
         DataType = o.DataType,
         NumberType = o.NumberType,
         Encoding = ToDto(o.Encoding),
+        BoolStates = o.BoolStates,
+        DateTimeFormat = o.DateTimeFormat,
     };
 
     public static SnapshotTree ToDto(DlsOptionTree t)
@@ -341,6 +366,17 @@ internal static class SnapshotMapping
             DeviceVariant = t.DeviceVariant,
             Roots = t.Roots.Select(r => index[r]).ToList(),
         };
+        var pool = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
+        int? PoolIndex(IReadOnlyDictionary<int, IReadOnlyList<string>>? arguments)
+        {
+            if (arguments is null) return null;
+            if (!pool.TryGetValue(arguments, out int at))
+            {
+                pool[arguments] = at = dto.ChoiceArguments.Count;
+                dto.ChoiceArguments.Add(arguments.ToDictionary(kv => kv.Key, kv => kv.Value));
+            }
+            return at;
+        }
         foreach (var n in order)
             dto.Nodes.Add(new SnapshotTreeNode
             {
@@ -348,6 +384,8 @@ internal static class SnapshotMapping
                 Kind = n.Kind,
                 Short = n.ShortPhraseId,
                 Long = n.LongPhraseId,
+                Offsets = n.LabelOffsets,
+                ChoiceArguments = PoolIndex(n.ChoiceArguments),
                 ReadOnly = n.ReadOnly,
                 Hidden = n.Hidden,
                 Children = n.Children.Select(c => index[c]).ToList(),
@@ -363,6 +401,8 @@ internal static class SnapshotMapping
             Kind = d.Kind,
             ShortPhraseId = d.Short,
             LongPhraseId = d.Long,
+            LabelOffsets = d.Offsets,
+            ChoiceArguments = d.ChoiceArguments is { } at && at >= 0 && at < t.ChoiceArguments.Count ? t.ChoiceArguments[at] : null,
             ReadOnly = d.ReadOnly,
             Hidden = d.Hidden,
         }).ToList();
@@ -404,6 +444,10 @@ internal static class SnapshotMapping
             CharCount = m.CharCount,
             Encoding = ToDto(m.Encoding)!,
         }).ToList(),
+        Pad = e.Pad,
+        PadLeft = e.PadLeft,
+        FixedLength = e.FixedLength,
+        OddLength = e.OddLength,
     };
 
     public static DlsStringEncoding? FromDto(SnapshotStringEncoding? d) => d is null ? null : new()
@@ -417,5 +461,9 @@ internal static class SnapshotMapping
         SpecialBytes = d.SpecialBytes,
         SpecialChars = d.SpecialChars,
         Mixed = d.Mixed?.Select(m => new DlsMixedSegment(m.ByteCount, m.CharCount, FromDto(m.Encoding)!)).ToList(),
+        Pad = d.Pad,
+        PadLeft = d.PadLeft,
+        FixedLength = d.FixedLength,
+        OddLength = d.OddLength,
     };
 }

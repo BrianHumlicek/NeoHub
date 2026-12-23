@@ -128,10 +128,13 @@ internal static class DlsDeviceOptionsReader
             case DeviceOptionType.ExtendedDeviceBoolOptionDisabled:
             {
                 var id = ReadOptionBase(reader);
-                reader.ReadByteArray();                 // enable payload
-                reader.ReadByteArray();                 // disable payload
-                if (version >= 5) reader.ReadBoolean(); // default
-                return Option(id, DlsOptionDataType.Bool);
+                var on = reader.ReadByteArray();
+                var off = reader.ReadByteArray();
+                bool otherwise = version >= 5 && reader.ReadBoolean(); // state for any other bytes
+                return Option(id, DlsOptionDataType.Bool) with
+                {
+                    BoolStates = on is null || off is null ? null : new DlsBoolStates(on, off, otherwise),
+                };
             }
 
             case DeviceOptionType.DeviceNumberOption:
@@ -160,11 +163,17 @@ internal static class DlsDeviceOptionsReader
             case DeviceOptionType.FixedLengthDeviceStringOption:
             {
                 var id = ReadOptionBase(reader);
-                reader.ReadString();                    // current value
+                var defaultText = reader.ReadString();
                 reader.ReadOptimizedUInt16();           // byte-array size
-                reader.ReadString();                    // pad character
-                reader.ReadBoolean();                   // pad left
-                var encoding = ReadEncoding(reader);
+                var pad = reader.ReadString();          // pad character; none = NUL
+                bool padLeft = reader.ReadBoolean();
+                var encoding = ReadEncoding(reader) with
+                {
+                    Pad = string.IsNullOrEmpty(pad) ? '\0' : pad[0],
+                    PadLeft = padLeft,
+                    FixedLength = subtype == DeviceOptionType.FixedLengthDeviceStringOption,
+                    OddLength = (defaultText?.Length ?? 0) % 2 == 1,
+                };
                 return Option(id, DlsOptionDataType.Ascii, encoding: encoding);
             }
 
@@ -188,10 +197,13 @@ internal static class DlsDeviceOptionsReader
                 reader.SkipOptimizedDateTime();         // DateTimeOption base
                 reader.ReadBoolean();                   // enabled
                 reader.ReadString();                    // error value
-                reader.ReadInt32();                     // BitVector32
-                reader.ReadInt32();                     // BitVector32
-                reader.ReadByteArray();                 // disable date/time payload
-                return Option(id, DlsOptionDataType.DateTime);
+                int dateLayout = reader.ReadInt32();    // BitVector32
+                int timeLayout = reader.ReadInt32();    // BitVector32
+                var notSet = reader.ReadByteArray();
+                return Option(id, DlsOptionDataType.DateTime) with
+                {
+                    DateTimeFormat = new DlsDateTimeFormat(dateLayout, timeLayout, notSet),
+                };
             }
 
             case DeviceOptionType.DeviceBinaryFunctionOption:

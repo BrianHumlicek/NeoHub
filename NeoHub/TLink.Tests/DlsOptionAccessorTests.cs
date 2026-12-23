@@ -44,6 +44,9 @@ public class DlsOptionAccessorTests
         public void EnqueueReply(DLSProNetInstruction reply) =>
             _replies.Enqueue(Result<DLSProNetInstruction>.Ok(reply));
 
+        public void EnqueueFailure(TLinkErrorCode code) =>
+            _replies.Enqueue(Result<DLSProNetInstruction>.Fail(code, "synthetic"));
+
         public DeviceHeader DeviceHeader => throw new NotSupportedException();
         public bool EncryptionActive => true;
         public bool UsesShortLegacyFraming { get; set; }
@@ -308,5 +311,79 @@ public class DlsOptionAccessorTests
 
         var masked = multi with { Mask = new byte[] { 0xFF, 0x0F } };
         Assert.Equal(new byte[] { 0xFF, 0x0F }, masked.EffectiveMask!);
+    }
+
+    private static OptionSectionMap OneSection(ushort type, ushort section, byte length = 1, byte[]? mask = null) => new()
+    {
+        Option = Opt(1, type),
+        Sections = new[] { new MappedSection { SectionNumbers = new[] { section }, Length = length, Mask = mask } },
+    };
+
+    [Fact]
+    public async Task ReadOptions_batches_into_one_request_and_splits_the_reply()
+    {
+        var map = MapWith(OneSection(1, 0x10, 2), OneSection(2, 0x20));
+        var session = new FakeSession();
+        session.EnqueueReply(new DLSProNetInstruction(DataResponse, new byte[] { 0xAA, 0xBB, 0xCC }));
+
+        var read = await new DlsOptionAccessor(map, session).ReadOptionsAsync(new[] { Opt(1, 1), Opt(1, 2), Opt(9, 9) });
+
+        Assert.Single(session.Requests);
+        Assert.Equal(new byte[] { 0xAA, 0xBB }, read.Value[Opt(1, 1)]);
+        Assert.Equal(new byte[] { 0xCC }, read.Value[Opt(1, 2)]);
+        Assert.False(read.Value.ContainsKey(Opt(9, 9)));
+    }
+
+    [Fact]
+    public async Task ReadOptions_splits_requests_that_exceed_the_instruction_size()
+    {
+        var map = MapWith(OneSection(1, 0x10, 60), OneSection(2, 0x20, 60));
+        var session = new FakeSession();
+        session.EnqueueReply(new DLSProNetInstruction(DataResponse, new byte[60]));
+        session.EnqueueReply(new DLSProNetInstruction(DataResponse, new byte[60]));
+
+        var read = await new DlsOptionAccessor(map, session).ReadOptionsAsync(new[] { Opt(1, 1), Opt(1, 2) });
+
+        Assert.Equal(2, session.Requests.Count);
+        Assert.Equal(2, read.Value.Count);
+    }
+
+    [Fact]
+    public async Task ReadOptions_retries_a_rejected_batch_singly_and_omits_what_is_still_rejected()
+    {
+        var map = MapWith(OneSection(1, 0x10), OneSection(2, 0x20));
+        var session = new FakeSession();
+        session.EnqueueFailure(TLinkErrorCode.Nack);
+        session.EnqueueFailure(TLinkErrorCode.Nack);
+        session.EnqueueReply(new DLSProNetInstruction(DataResponse, new byte[] { 0x07 }));
+
+        var read = await new DlsOptionAccessor(map, session).ReadOptionsAsync(new[] { Opt(1, 1), Opt(1, 2) });
+
+        Assert.True(read.IsSuccess);
+        Assert.Equal(new byte[] { 0x07 }, Assert.Single(read.Value).Value);
+        Assert.True(read.Value.ContainsKey(Opt(1, 2)));
+    }
+
+    [Fact]
+    public async Task ReadOptions_fails_when_the_link_is_lost()
+    {
+        var map = MapWith(OneSection(1, 0x10), OneSection(2, 0x20));
+        var session = new FakeSession();
+        session.EnqueueFailure(TLinkErrorCode.Disconnected);
+
+        var read = await new DlsOptionAccessor(map, session).ReadOptionsAsync(new[] { Opt(1, 1), Opt(1, 2) });
+
+        Assert.True(read.IsFailure);
+        Assert.Single(session.Requests);
+    }
+
+    [Fact]
+    public void AnyBitSet_ignores_bits_belonging_to_neighbouring_options()
+    {
+        var masked = OneSection(1, 0x10, 1, new byte[] { 0x10 });
+
+        Assert.False(masked.AnyBitSet(new byte[] { 0xEF }));
+        Assert.True(masked.AnyBitSet(new byte[] { 0x10 }));
+        Assert.True(OneSection(1, 0x10).AnyBitSet(new byte[] { 0x59 }));
     }
 }

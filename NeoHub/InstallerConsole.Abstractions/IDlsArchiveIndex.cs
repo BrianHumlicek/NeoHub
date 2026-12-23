@@ -29,6 +29,12 @@ public sealed record DlsArchiveEntry
 }
 
 /// <summary>
+/// The archive chosen for a device. <see cref="ExactVersion"/> is false when the install has no archive
+/// for the reported firmware version and the nearest one was used, so section numbers may differ.
+/// </summary>
+public sealed record DlsArchiveMatch(DlsArchiveEntry Entry, bool ExactVersion);
+
+/// <summary>
 /// Indexes the device archives in a DLS install and resolves a connected panel to the archive
 /// that describes it, then loads that archive's option map. The index is built once from the
 /// archive headers; resolution and map loading read the install on demand.
@@ -42,11 +48,10 @@ public interface IDlsArchiveIndex
     IReadOnlyList<DlsArchiveEntry> FindCandidates(ushort deviceType);
 
     /// <summary>
-    /// The single best archive for a connected panel, or null when none matches the device type
-    /// or when several candidates remain (the caller should then present
-    /// <see cref="FindCandidates(ushort)"/> for an explicit choice).
+    /// The archive that describes the device that sent <paramref name="header"/>, chosen from its type,
+    /// software version and approval; null only when no archive has that device type.
     /// </summary>
-    DlsArchiveEntry? ResolveBest(DeviceHeader header);
+    DlsArchiveMatch? ResolveBest(DeviceHeader header);
 
     /// <summary>
     /// Load and parse the section-number option map (<c>.sec.bin</c>) the entry references, or

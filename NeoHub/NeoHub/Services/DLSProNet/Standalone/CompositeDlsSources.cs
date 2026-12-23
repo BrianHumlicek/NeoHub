@@ -24,7 +24,7 @@ public sealed class CompositeArchiveIndex : IDlsArchiveIndex
 
     public IReadOnlyList<DlsArchiveEntry> Entries => Active.Entries;
     public IReadOnlyList<DlsArchiveEntry> FindCandidates(ushort deviceType) => Active.FindCandidates(deviceType);
-    public DlsArchiveEntry? ResolveBest(DeviceHeader header) => Active.ResolveBest(header);
+    public DlsArchiveMatch? ResolveBest(DeviceHeader header) => Active.ResolveBest(header);
     public Task<DlsOptionMap?> LoadSectionMapAsync(DlsArchiveEntry entry, CancellationToken ct = default) =>
         Active.LoadSectionMapAsync(entry, ct);
     public Task<DlsDeviceOptions?> LoadDeviceOptionsAsync(DlsArchiveEntry entry, CancellationToken ct = default) =>

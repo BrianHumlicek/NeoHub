@@ -46,7 +46,7 @@ public class DlsArchiveIndexTests
         var best = DlsArchiveIndex.ResolveBest(entries, 0x0059, softwareVersion: 0x99);
 
         Assert.NotNull(best);
-        Assert.Equal("a", best!.FileName);
+        Assert.Equal("a", best!.Entry.FileName);
     }
 
     [Fact]
@@ -57,7 +57,7 @@ public class DlsArchiveIndexTests
         var best = DlsArchiveIndex.ResolveBest(entries, 0x0059, softwareVersion: 0x13);
 
         Assert.NotNull(best);
-        Assert.Equal("b", best!.FileName);
+        Assert.Equal("b", best!.Entry.FileName);
     }
 
     [Fact]
@@ -74,16 +74,35 @@ public class DlsArchiveIndexTests
         var best = DlsArchiveIndex.ResolveBest(entries, 0x0059, softwareVersion: 0x13);
 
         Assert.NotNull(best);
-        Assert.Equal("SCW_v1.16.sec.bin", best!.SectionNumberMapName);
+        Assert.Equal("SCW_v1.16.sec.bin", best!.Entry.SectionNumberMapName);
     }
 
-    [Fact]
-    public void ResolveBest_is_null_when_distinct_maps_remain()
+    [Theory]
+    [InlineData(0x99, "b")]   // newer than any archive: the newest
+    [InlineData(0x15, "a")]   // between two: the newest older one
+    [InlineData(0x05, "a")]   // older than any: the oldest
+    public void ResolveBest_uses_the_nearest_version_and_says_it_is_inexact(byte reported, string expected)
     {
-        // Version matches neither entry, and the two entries reference different maps.
-        var entries = new[] { Entry(0x0059, 0x01, "a", "mapA.sec.bin"), Entry(0x0059, 0x02, "b", "mapB.sec.bin") };
+        var entries = new[] { Entry(0x0059, 0x10, "a", "mapA.sec.bin"), Entry(0x0059, 0x20, "b", "mapB.sec.bin") };
 
-        Assert.Null(DlsArchiveIndex.ResolveBest(entries, 0x0059, softwareVersion: 0x99));
+        var best = DlsArchiveIndex.ResolveBest(entries, 0x0059, reported);
+
+        Assert.Equal(expected, best!.Entry.FileName);
+        Assert.False(best.ExactVersion);
+    }
+
+    [Theory]
+    [InlineData(2, "CP-01")]
+    [InlineData(1, "STND")]
+    public void ResolveBest_picks_the_variant_from_the_approval(byte approval, string expected)
+    {
+        var entries = new[] { "ADC", "CP-01", "STND" }
+            .Select(v => Entry(0x0120, 0x13, v) with { DeviceVariant = v }).ToList();
+
+        var best = DlsArchiveIndex.ResolveBest(entries, 0x0120, 0x13, approval);
+
+        Assert.Equal(expected, best!.Entry.DeviceVariant);
+        Assert.True(best.ExactVersion);
     }
 
     [Fact]
@@ -177,13 +196,16 @@ public class DlsArchiveIndexTests
         b.U16(6);
         b.ByteArray(Encoding.ASCII.GetBytes("1.0"));
         b.OptInt(0);                                 // zero option maps
+        b.OptInt(0);                                 // zero transforms
+        b.OptInt(0);                                 // zero transform assignments
+        b.Byte(BlobBuilder.EmptyStringTag);          // no section-number prefix
         return b.Build();
     }
 
     private sealed class BlobBuilder
     {
         // SerializedType tag values (enum is internal to TLink; NullType = 128, sequential).
-        private const byte EmptyStringTag = 185;
+        public const byte EmptyStringTag = 185;
         private const byte ByteArrayTag = 212;
         private const byte StringArrayTag = 227;
 

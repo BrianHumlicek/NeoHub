@@ -188,6 +188,10 @@ public static class DlsValueCodec
         }
     }
 
+    /// <summary>As <see cref="Encode"/>, but null when the value is out of the type's range.</summary>
+    public static byte[]? EncodeExact(long value, DlsNumberType type) =>
+        Encode(value, type) is { } bytes && TryDecode(bytes, type, out var stored) && stored == value ? bytes : null;
+
     private static uint BigEndianU32(byte[] b) =>
         (uint)((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]);
 

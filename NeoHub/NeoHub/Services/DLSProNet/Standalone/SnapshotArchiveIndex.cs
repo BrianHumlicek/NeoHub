@@ -27,8 +27,8 @@ public sealed class SnapshotArchiveIndex : IDlsArchiveIndex
     public IReadOnlyList<DlsArchiveEntry> FindCandidates(ushort deviceType) =>
         DlsArchiveIndex.FindCandidates(Entries, deviceType);
 
-    public DlsArchiveEntry? ResolveBest(DeviceHeader header) =>
-        DlsArchiveIndex.ResolveBest(Entries, header.DeviceType, header.SoftwareVersion);
+    public DlsArchiveMatch? ResolveBest(DeviceHeader header) =>
+        DlsArchiveIndex.ResolveBest(Entries, header);
 
     public Task<DlsOptionMap?> LoadSectionMapAsync(DlsArchiveEntry entry, CancellationToken ct = default)
     {

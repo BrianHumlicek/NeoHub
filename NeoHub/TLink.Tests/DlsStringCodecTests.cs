@@ -119,10 +119,20 @@ public class DlsStringCodecTests
     }
 
     [Fact]
-    public void FirmwareHex_falls_back_to_hex()
+    public void Versions_are_shown_as_DLS_formats_them_and_cannot_be_written()
     {
-        var enc = new DlsStringEncoding { Kind = DlsEncodingKind.FirmwareHex };
-        Assert.False(DlsStringCodec.TryDecode(new byte[] { 0x54, 0x01 }, enc, out _));
+        AssertShown(DlsEncodingKind.FirmwareHex, new byte[] { 1, 30, 0, 5 }, "1.30.0.05");
+        AssertShown(DlsEncodingKind.FirmwareBcd, new byte[] { 0x05, 0x41, 0x00, 0x17 }, "5.41.0.17");
+        AssertShown(DlsEncodingKind.HardwareBcd, new byte[] { 0x06, 0x21 }, "UA621");
+
+        static void AssertShown(DlsEncodingKind kind, byte[] bytes, string expected)
+        {
+            var enc = new DlsStringEncoding { Kind = kind };
+            Assert.True(DlsStringCodec.TryDecode(bytes, enc, out var text));
+            Assert.Equal(expected, text);
+            Assert.False(DlsStringCodec.CanEncode(enc));
+            Assert.Null(DlsStringCodec.Encode(text, enc, bytes.Length));
+        }
     }
 
     [Theory]
@@ -130,7 +140,7 @@ public class DlsStringCodecTests
     public void IPv4_round_trips(string text, byte[] expected)
     {
         var enc = new DlsStringEncoding { Kind = DlsEncodingKind.IPv4 };
-        var bytes = DlsStringCodec.Encode(text, enc);
+        var bytes = DlsStringCodec.Encode(text, enc, 4);
         Assert.Equal(expected, bytes);
     }
 
@@ -138,7 +148,7 @@ public class DlsStringCodecTests
     public void Bcd_encode_pads_trailing_nibble()
     {
         var enc = new DlsStringEncoding { Kind = DlsEncodingKind.Bcd };
-        var bytes = DlsStringCodec.Encode("123", enc);
+        var bytes = DlsStringCodec.Encode("123", enc, 2);
         Assert.Equal(new byte[] { 0x12, 0x3F }, bytes);
     }
 
@@ -146,15 +156,58 @@ public class DlsStringCodecTests
     public void CodePage_encode_round_trips_ascii()
     {
         var enc = DlsStringEncoding.ForCodePage(20127);
-        var bytes = DlsStringCodec.Encode("ABC", enc);
+        var bytes = DlsStringCodec.Encode("ABC", enc, 3);
         Assert.Equal(new byte[] { 0x41, 0x42, 0x43 }, bytes);
     }
 
     [Fact]
-    public void Exotic_kinds_do_not_encode()
+    public void DscUnicode_label_is_padded_to_its_field()
     {
-        var enc = new DlsStringEncoding { Kind = DlsEncodingKind.DscUnicode };
-        Assert.Null(DlsStringCodec.Encode("x", enc));
-        Assert.False(DlsStringCodec.CanEncode(enc));
+        var enc = new DlsStringEncoding { Kind = DlsEncodingKind.DscUnicode, Pad = ' ' };
+        Assert.Equal(new byte[] { 0x48, 0, 0x69, 0, 0x20, 0 }, DlsStringCodec.Encode("Hi", enc, 6));
+        Assert.Null(DlsStringCodec.Encode("Long", enc, 6));
+    }
+
+    [Fact]
+    public void Text_uses_the_options_own_padding()
+    {
+        var nul = new DlsStringEncoding { Kind = DlsEncodingKind.CodePage, CodePage = 20127, Pad = '\0' };
+        Assert.Equal(new byte[] { 0x41, 0, 0 }, DlsStringCodec.Encode("A", nul, 3));
+        Assert.True(DlsStringCodec.TryDecode(new byte[] { 0x41, 0, 0x42 }, nul, out var text));
+        Assert.Equal("A", text); // stale bytes after the terminator are not text
+
+        var left = new DlsStringEncoding { Kind = DlsEncodingKind.Bcd, Pad = '0', PadLeft = true };
+        Assert.Equal(new byte[] { 0x01, 0x23 }, DlsStringCodec.Encode("123", left, 2));
+    }
+
+    [Fact]
+    public void Fixed_length_digits_must_fill_the_field()
+    {
+        var even = new DlsStringEncoding { Kind = DlsEncodingKind.Bcd, Pad = '0', FixedLength = true };
+        Assert.Null(DlsStringCodec.Encode("123", even, 2));
+        Assert.Equal(new byte[] { 0x12, 0x30 }, DlsStringCodec.Encode("1230", even, 2));
+        Assert.True(DlsStringCodec.TryDecode(new byte[] { 0x12, 0x30 }, even, out var text));
+        Assert.Equal("1230", text);
+
+        var odd = even with { Pad = 'F', OddLength = true };
+        Assert.Equal(new byte[] { 0x12, 0x3F }, DlsStringCodec.Encode("123", odd, 2));
+        Assert.True(DlsStringCodec.TryDecode(new byte[] { 0x12, 0x3F }, odd, out text));
+        Assert.Equal("123", text);
+    }
+
+    [Fact]
+    public void A_character_the_code_page_lacks_is_refused_not_replaced()
+    {
+        Assert.Null(DlsStringCodec.Encode("é", DlsStringEncoding.ForCodePage(20127), 4));
+    }
+
+    [Fact]
+    public void Number_text_uses_its_format_and_range()
+    {
+        var hex = new DlsStringEncoding { Kind = DlsEncodingKind.Number, NumberType = DlsNumberType.ByteType, NumberStyle = 515, NumberFormat = "X2" };
+        Assert.True(DlsStringCodec.TryDecode(new byte[] { 0x0A }, hex, out var text));
+        Assert.Equal("0A", text);
+        Assert.Equal(new byte[] { 0x1F }, DlsStringCodec.Encode("1F", hex, 1));
+        Assert.Null(DlsStringCodec.Encode("1FF", hex, 1));
     }
 }

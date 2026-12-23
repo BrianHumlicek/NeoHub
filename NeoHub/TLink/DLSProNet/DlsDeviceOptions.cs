@@ -58,7 +58,28 @@ public sealed record DlsOption
     /// raw section bytes to readable text instead of showing a padded hex run.
     /// </summary>
     public DlsStringEncoding? Encoding { get; init; }
+
+    /// <summary>
+    /// For a <see cref="DlsOptionDataType.Bool"/> that spells out its two states as byte strings, what
+    /// they are; null for a plain one (1 = on). "On" is not always the non-zero one.
+    /// </summary>
+    public DlsBoolStates? BoolStates { get; init; }
+
+    /// <summary>For a <see cref="DlsOptionDataType.DateTime"/>, where its fields sit; null when unsupported.</summary>
+    public DlsDateTimeFormat? DateTimeFormat { get; init; }
 }
+
+/// <summary>The byte strings a bool option stores for each state.</summary>
+/// <param name="On">Stored when on.</param>
+/// <param name="Off">Stored when off.</param>
+/// <param name="Otherwise">The state any other stored bytes stand for.</param>
+public sealed record DlsBoolStates(IReadOnlyList<byte> On, IReadOnlyList<byte> Off, bool Otherwise);
+
+/// <summary>
+/// The bit layout of a date/time option, kept as the two packed words the <c>.com.vin</c> stores
+/// (decoded by <see cref="DlsDateTimeCodec"/>), and the bytes that mean "not set", if it has any.
+/// </summary>
+public sealed record DlsDateTimeFormat(int DateLayout, int TimeLayout, IReadOnlyList<byte>? NotSet);
 
 /// <summary>
 /// The typed option graph read from a DLS device archive (a <c>.com.vin</c>): every option the

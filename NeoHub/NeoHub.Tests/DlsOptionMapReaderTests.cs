@@ -16,6 +16,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Text;
 using DSC.TLink.DLSProNet;
 using NeoHub.Services.DLSProNet;
@@ -136,6 +138,9 @@ public class DlsOptionMapReaderTests
         main.Add(0x01);                // hidden = true
         ByteList(main, 0x0F);          // mask for section 0
         ByteList(main, 0xFF, 0x0F);    // mask for section 1
+        WriteVarint(main, 0);          // transform count
+        WriteVarint(main, 0);          // transform assignments
+        Tag(main, SerializedType.SingleCharStringType); main.Add((byte)'7');   // section-number prefix
 
         var map = DlsOptionMapReader.Parse(Blob(main));
 
@@ -145,6 +150,7 @@ public class DlsOptionMapReaderTests
         Assert.Equal(0x00F4, map.IsDefaultCommand);
         Assert.Equal(0x00F5, map.ResetToDefaultCommand);
         Assert.Equal(0x00F6, map.IsDefaultResponseCommand);
+        Assert.Equal("7", map.SectionNumberPrefix);
         Assert.Equal(2, map.Options.Count);
 
         var plain = map.Options[0];
@@ -227,6 +233,9 @@ public class DlsOptionMapReaderTests
         WriteVarint(main, 1);                            // section count
         Section(main, new ushort[] { 0x0007 }, index: 0, moduleRaw: 0x00, subLengths: Array.Empty<byte>(), length: 1);
         main.Add(0x00);                                  // hidden
+        WriteVarint(main, 0);          // transform count
+        WriteVarint(main, 0);          // transform assignments
+        Tag(main, SerializedType.EmptyStringType);   // section-number prefix
 
         var map = DlsOptionMapReader.Parse(Blob(main));
         var opt = Assert.Single(map.Options).Option;
@@ -238,5 +247,81 @@ public class DlsOptionMapReaderTests
         Assert.Equal((ushort)104, opt.Type2Id);
         Assert.Equal((ushort)105, opt.Type2Index);
         Assert.Equal((ushort)106, opt.PartitionIndex);
+    }
+
+    [Fact]
+    public void Transforms_are_attached_to_the_options_they_are_assigned_to()
+    {
+        var main = new List<byte>();
+        U16(main, 3);
+        ByteArray(main, Encoding.ASCII.GetBytes("1"));
+        WriteVarint(main, 3);                            // map count
+        for (ushort i = 0; i < 3; i++)
+        {
+            main.Add(i == 1 ? (byte)0x00 : (byte)0x02);  // transform-masked, plain, transform-masked
+            OptionIdSimple(main, categoryId: 1, typeId: i);
+            WriteVarint(main, 1);
+            Section(main, new ushort[] { i }, index: 0, moduleRaw: 0, subLengths: Array.Empty<byte>(), length: 1);
+            main.Add(0x00);
+            if (i != 1) ByteList(main, 0xFF);
+        }
+        WriteVarint(main, 1);                            // one transform
+        main.Add((byte)DlsByteTransformKind.Substitute);
+        WriteVarint(main, 2); main.Add(0); main.Add(1);
+        WriteVarint(main, 2); main.Add(0x10); main.Add(0x25);
+        WriteVarint(main, 1);                            // one assignment: second transform-masked map
+        WriteVarint(main, 1);
+        Tag(main, SerializedType.Int32ArrayType);
+        Tag(main, SerializedType.FullyOptimizedTypedArrayType);
+        WriteVarint(main, 1); WriteVarint(main, 0);
+        Tag(main, SerializedType.EmptyStringType);       // section-number prefix
+
+        var map = DlsOptionMapReader.Parse(Blob(main));
+
+        Assert.Empty(map.Options[0].Transforms);
+        Assert.Empty(map.Options[1].Transforms);
+        Assert.Equal(new byte[] { 0x25 }, map.Options[2].ToSectionBytes(new byte[] { 1 }));
+        Assert.Equal(new byte[] { 0 }, map.Options[2].ToValue(new byte[] { 0x10 }));
+    }
+
+    // Opt-in, as the .vin catalog check: set NEOHUB_DLS_ARCHIVES to a DLS install's Archives directory.
+    // Whatever a panel could hold, a value that can be shown must write back as the same value.
+    [Fact]
+    public void Catalog_values_round_trip_when_install_is_present()
+    {
+        var dir = Environment.GetEnvironmentVariable("NEOHUB_DLS_ARCHIVES");
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+            return;
+
+        var files = Directory.GetFiles(dir).ToDictionary(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase);
+        // One device per section map: the others only repeat it.
+        var devices = files.Where(f => f.Key.EndsWith(".com.vin", StringComparison.OrdinalIgnoreCase))
+            .Select(f => File.ReadAllBytes(f.Value))
+            .Select(data => (data, map: DlsDeviceReader.Parse(data).SectionNumberMapName))
+            .Where(d => d.map is not null && files.ContainsKey(d.map))
+            .DistinctBy(d => d.map)
+            .ToList();
+        Assert.NotEmpty(devices);
+
+        var failures = new System.Collections.Concurrent.ConcurrentBag<string>();
+        Parallel.ForEach(devices, new ParallelOptions { MaxDegreeOfParallelism = 4 }, device =>
+        {
+            var typed = DlsDeviceOptionsReader.Parse(device.data).Options.GroupBy(o => o.Option).ToDictionary(g => g.Key, g => g.First());
+            var random = new Random(1);
+            foreach (var option in DlsOptionMapReader.Parse(File.ReadAllBytes(files[device.map!])).Options)
+            {
+                var codec = new DlsOptionValueCodec(option, typed.GetValueOrDefault(option.Option));
+                var sample = new byte[option.Sections.Sum(s => s.Length)];
+                random.NextBytes(sample);
+                foreach (var raw in new[] { new byte[sample.Length], sample })
+                {
+                    if (!codec.CanWrite || codec.Decode(raw) is not { } text) continue;
+                    var written = codec.Encode(text, out var problem);
+                    if (written is null || codec.Decode(written) != text)
+                        failures.Add($"{device.map} {option.Option} {codec.Kind} {Convert.ToHexString(raw)} -> '{text}' -> {(written is null ? problem : Convert.ToHexString(written))}");
+                }
+            }
+        });
+        Assert.True(failures.IsEmpty, $"{failures.Count} failed:\n" + string.Join("\n", failures.Take(15)));
     }
 }

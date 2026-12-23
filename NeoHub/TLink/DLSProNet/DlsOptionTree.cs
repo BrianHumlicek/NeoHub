@@ -62,6 +62,18 @@ public sealed class DlsViewOptionNode
     /// <summary>DLS base-phrase id of the long (descriptive) display name, or 0 for "no phrase".</summary>
     public uint LongPhraseId { get; init; }
 
+    /// <summary>
+    /// Offsets added to the option's category, type, second-type and partition index (in that order)
+    /// when they fill the <c>{0}</c>..<c>{3}</c> of its display name; null for none.
+    /// </summary>
+    public IReadOnlyList<short>? LabelOffsets { get; init; }
+
+    /// <summary>
+    /// For a selection, the arguments that fill each choice's display text, by selection value (only
+    /// choices that have any); null when no choice does.
+    /// </summary>
+    public IReadOnlyDictionary<int, IReadOnlyList<string>>? ChoiceArguments { get; init; }
+
     /// <summary>True when the view marks this option read-only (shown, not editable).</summary>
     public bool ReadOnly { get; init; }
 

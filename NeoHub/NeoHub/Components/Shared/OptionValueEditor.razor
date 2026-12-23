@@ -1,0 +1,94 @@
+@* The single control for one panel option: it shows what was read, takes the change, and offers to write
+   only once there is one. Its own component so that typing re-renders this control, not the page. *@
+@using DSC.TLink.DLSProNet
+@using NeoHub.Services.DLSProNet
+
+<div style="display:flex; align-items:center; gap:4px;" @onclick:stopPropagation="true">
+    @if (State.Busy)
+    {
+        <MudProgressCircular Indeterminate="true" Size="Size.Small" Class="mx-2" />
+    }
+    @if (!State.IsRead)
+    {
+        @if (!State.Busy)
+        {
+            <MudButton Variant="Variant.Text" Size="Size.Small" StartIcon="@Icons.Material.Filled.Refresh" OnClick="OnRead">Read</MudButton>
+            @if (State.Unavailable)
+            {
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">not available on this panel</MudText>
+            }
+        }
+    }
+    else
+    {
+        @if (State.ReadOnly)
+        {
+            <MudText Typo="Typo.body2">@State.Describe(State.PanelValue)</MudText>
+        }
+        else if (State.Codec.Kind == DlsValueKind.Toggle)
+        {
+            <MudSwitch T="bool" Value="@(State.Value == "true")" ValueChanged="@(on => State.Edit(on ? "true" : "false"))"
+                       Color="Color.Primary" Disabled="State.Busy" Label="@State.Describe(State.Value ?? "false")" />
+        }
+        else if (State.Codec.Kind == DlsValueKind.Choice)
+        {
+            <MudSelect T="string" Value="@State.Value" ValueChanged="State.Edit" Dense="true" Margin="Margin.Dense"
+                       Variant="Variant.Outlined" Disabled="State.Busy" Placeholder="Unrecognised value"
+                       Error="@(State.Problem is not null)" ErrorText="@State.Problem" Style="min-width:240px;">
+                @if (State.PanelValue is { } current && State.Codec.Choices.All(c => c.Value != current))
+                {
+                    <MudSelectItem T="string" Value="@current">@State.Describe(current)</MudSelectItem>
+                }
+                @foreach (var choice in State.Codec.Choices)
+                {
+                    <MudSelectItem T="string" Value="@choice.Value">@choice.Label</MudSelectItem>
+                }
+            </MudSelect>
+        }
+        else
+        {
+            @* The box is left alone while it is being typed in; once nothing is pending (an undo, a read) it follows the value. *@
+            <MudTextField T="string" Value="@State.Value" ValueChanged="State.Edit" Immediate="true" Margin="Margin.Dense"
+                          Variant="Variant.Outlined" Disabled="State.Busy" InputType="Input" MaxLength="@(State.Codec.MaxChars ?? 524288)"
+                          Placeholder="@Placeholder" Error="@(State.Problem is not null)" ErrorText="@State.Problem"
+                          OnKeyDown="OnKeyDownAsync" TextUpdateSuppression="State.Changed" Style="min-width:240px;" />
+        }
+
+        @if (State.Changed)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="State.Busy" OnClick="OnWrite">Write</MudButton>
+            <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="State.Busy" OnClick="State.Undo">Undo</MudButton>
+        }
+        else
+        {
+            <MudTooltip Text="Read again">
+                <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" Disabled="State.Busy"
+                               aria-label="Read again" OnClick="OnRead" />
+            </MudTooltip>
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public OptionValueState State { get; set; } = null!;
+    [Parameter] public EventCallback OnRead { get; set; }
+    [Parameter] public EventCallback OnWrite { get; set; }
+
+    private InputType Input => State.Codec.Kind switch
+    {
+        DlsValueKind.Date => InputType.Date,
+        DlsValueKind.Time => InputType.Time,
+        DlsValueKind.DateTime => InputType.DateTimeLocal,
+        _ => InputType.Text,
+    };
+
+    // Bytes are the only value shown as hex: the option is binary data or its type is not known.
+    private string? Placeholder => State.PanelValue is null ? "Unrecognised value"
+        : State.Codec.Kind == DlsValueKind.Bytes ? "hex" : null;
+
+    private async Task OnKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && State.Changed) await OnWrite.InvokeAsync();
+        else if (e.Key == "Escape") State.Undo();
+    }
+}

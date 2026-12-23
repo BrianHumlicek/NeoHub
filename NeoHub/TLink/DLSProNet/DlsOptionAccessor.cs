@@ -137,6 +137,87 @@ public sealed class DlsOptionAccessor
         return Result<byte[]>.Ok(result);
     }
 
+    // Most data bytes to put in one batched request, or to ask for in one reply. A short-legacy
+    // instruction has a one-byte length; the largest seen from DLS is 99 (96 data bytes) either way.
+    private const int MaxBatchBytes = 90;
+
+    /// <summary>
+    /// Read several options using as few requests as fit the panel's instruction size. Options the
+    /// device rejects, or that this map does not define, are absent from the result rather than failing
+    /// the call: a rejected batch is retried one option at a time. Fails only when the link itself does.
+    /// </summary>
+    public async Task<Result<IReadOnlyDictionary<OptionId, byte[]>>> ReadOptionsAsync(
+        IEnumerable<OptionId> options, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var values = new Dictionary<OptionId, byte[]>();
+        var batch = new List<OptionSectionMap>();
+        int requestBytes = 0, replyBytes = 0;
+
+        foreach (var option in options.Distinct())
+        {
+            if (!_byOption.TryGetValue(option, out var map))
+                continue;
+
+            int request = map.Sections.Sum(s => s.ToWireRange().GetByteValue().Length);
+            int reply = OptionByteLength(map);
+            if (batch.Count > 0 && (requestBytes + request > MaxBatchBytes || replyBytes + reply > MaxBatchBytes))
+            {
+                var read = await ReadBatchAsync(batch, values, ct);
+                if (read.IsFailure)
+                    return Result<IReadOnlyDictionary<OptionId, byte[]>>.Fail(read.Error!.Value);
+                batch.Clear();
+                requestBytes = replyBytes = 0;
+            }
+            batch.Add(map);
+            requestBytes += request;
+            replyBytes += reply;
+        }
+
+        if (batch.Count > 0)
+        {
+            var read = await ReadBatchAsync(batch, values, ct);
+            if (read.IsFailure)
+                return Result<IReadOnlyDictionary<OptionId, byte[]>>.Fail(read.Error!.Value);
+        }
+        return Result<IReadOnlyDictionary<OptionId, byte[]>>.Ok(values);
+    }
+
+    private async Task<Result> ReadBatchAsync(
+        IReadOnlyList<OptionSectionMap> batch, Dictionary<OptionId, byte[]> values, CancellationToken ct)
+    {
+        var items = batch
+            .SelectMany(o => o.Sections)
+            .Select(s => new SectionNumberReadItem { Range = s.ToWireRange(), Length = s.Length })
+            .ToList();
+
+        var read = await _readWrite.ReadAsync(UploadCommand, DataResponseCommand, items, ct);
+        if (read.IsSuccess)
+        {
+            int part = 0;
+            foreach (var option in batch)
+            {
+                values[option.Option] = read.Value.Skip(part).Take(option.Sections.Count).SelectMany(b => b).ToArray();
+                part += option.Sections.Count;
+            }
+            return Result.Ok();
+        }
+
+        // A NACK or an unexpected reply is still an answer; anything else means the link is gone.
+        if (read.Error!.Value.Code is not (TLinkErrorCode.Nack or TLinkErrorCode.PacketParseError))
+            return Result.Fail(read.Error!.Value);
+        if (batch.Count == 1)
+            return Result.Ok();
+
+        foreach (var option in batch)
+        {
+            var single = await ReadBatchAsync(new[] { option }, values, ct);
+            if (single.IsFailure)
+                return single;
+        }
+        return Result.Ok();
+    }
+
     /// <summary>
     /// Write an option's full value: the value is split across the option's sections by their
     /// lengths and written with the map's download command, applying each section's mask. The

@@ -427,7 +427,8 @@ Two parts of the archive matter:
 
 * The **section-number map** (`.sec.bin`, named by the archive's settings) gives, per option, the
   section number(s), length and mask — the read/write placement
-  ([`DlsOptionMap`](../NeoHub/TLink/DLSProNet/DlsOptionMap.cs)).
+  ([`DlsOptionMap`](../NeoHub/TLink/DLSProNet/DlsOptionMap.cs)). It also holds the option's
+  **transforms**, the steps between its value and its section bytes; see *Values and section bytes* below.
 * The **option graph** in the `.com.vin` itself gives, per option, its **data type** (bool /
   unsigned number / selection / string / binary / date-time / function) and, for a string option,
   its **value encoding**
@@ -435,9 +436,9 @@ Two parts of the archive matter:
 
   Each string (`DeviceStringOption`) record ends with an **encoding** block — an optimized code then
   any encoding-specific payload — that says how its fixed-length value field is read as text. This is
-  now **parsed and kept** (`DlsStringEncoding` / `DlsStringCodec`), not skipped, so the Installer
-  Console decodes string, phone, IP and version values instead of showing a padded hex run. The code →
-  kind map:
+  **parsed and kept** (`DlsStringEncoding` / `DlsStringCodec`), with the option's pad character, pad
+  side and fixed-length flag, so the Installer Console shows and takes string, phone, IP and version
+  values as text. The code → kind map:
 
   | code | kind | payload kept |
   |------|------|--------------|
@@ -447,12 +448,9 @@ Two parts of the archive matter:
   | 9003 | mixed | segment list (written in the `ObjectArray`/NRBF form, so advanced past — kind kept, segments not materialized) |
   | 9004 | number | number type + style + format (decoded via `DlsValueCodec`) |
   | 9005 | lookup-number | number encoding + `Dictionary<int,string>` value→label |
-  | 9006 | DSC-unicode | — (best-effort wide-char decode) |
-  | 9007 / 9008 / 9009 | firmware-hex / firmware-BCD / hardware-BCD | — (version string) |
+  | 9006 | DSC-unicode | — (UTF-16LE; zone and partition labels, space padded) |
+  | 9007 / 9008 / 9009 | firmware-hex / firmware-BCD / hardware-BCD | — (version string; shown, never written) |
   | *other* | code page | — (the code is the .NET code-page number) |
-
-  The byte traversal is byte-for-byte the former skip (keeping the values does not move the read
-  position), so the catalog-validation above still holds.
 
 Both store the option's identity as the **same `OptionID`** (a flags byte — `0x01` categoryIndex,
 `0x04` typeIndex, `0x10` type2Id+type2Index, `0x40` partitionIndex — then the present fields as
@@ -462,13 +460,38 @@ give each mapped section both its wire placement and its type. One `ReadOptionId
 
 Reading the option graph means continuing past the settings dictionary (where `DlsDeviceReader` stops)
 through template/index tables into the DeviceOption list; a `DeviceOptionType` byte tags each
-record's subtype, and the `OptionID` + type are kept, plus a string option's encoding (above); other
-value fields are advanced past. A few record subtypes carry awkward payloads: an optimized `DateTime`
+record's subtype. Kept are the `OptionID`, the type, a number's `NumberType`, a string's encoding
+and padding (above), an extended bool's on/off bytes and a date/time's bit layout; default and current
+values are advanced past. A few record subtypes carry awkward payloads: an optimized `DateTime`
 and — for a string option's `MixedEncoding` setting list, written in the serializer's `ObjectArray`
 form — a **BinaryFormatter / MS-NRBF** blob (read-only, no type is loaded and no code runs; see
 `SkipBinaryFormatterObject`), which the reader advances over. The lookup-number `Dictionary<int,string>`
 and DSC-special `char[]` tables, by contrast, are now materialized into the captured encoding. This
 reader is validated to parse every `.com.vin` in the DLS 1.71 catalog to the end of its option list.
+
+#### Values and section bytes
+
+What a section holds is not always the option's value. From the DLS client's `DeviceOptions` and
+`OptionIDAddressMapping` assemblies, re-expressed in `DlsOptionMap` (`ToValue` / `ToSectionBytes`),
+`DlsByteTransform` and [`DlsOptionValueCodec`](../NeoHub/TLink/DLSProNet/DlsOptionValueCodec.cs):
+
+* **Mask.** The value is the section's masked bytes only: a byte whose mask is `00` is not part of the
+  value, and each remaining byte is shifted down so the mask's lowest set bit becomes bit 0.
+* **Transforms** follow the maps in a `.sec.bin` of version 3 or later. Three kinds: move bits (0),
+  substitute bytes (1), replace a whole byte string (2). **Nearly every selection option has a
+  substitution**: the number that names a choice is an index and the panel stores another code, so
+  the raw section byte must not be used as the choice. The DLS client reads an unlisted byte as a
+  default entry; NeoHub shows it as unrecognised instead.
+* **Bool.** Off is `00` and on is `01`. An *extended* bool has its own on and off byte strings and a
+  state for anything else. They can be the reverse of what they look like: `ProxEnabled` (C1/T5123,
+  section 5004, 5 bytes) is **on = `0000000000`, off = `AAAAAAAAAA`**. A slot's `Enrolled` is on = `FF`.
+* **String.** Text shorter than the field is filled with the option's own pad character on its own side;
+  a fixed-length option takes only full-length text.
+* **Date/time.** Two 32-bit layout words, date then time (0 = that part is absent), and optional bytes that
+  mean "not set". From the low bit, each field is a 6-bit start (bit index into the value, most significant
+  bit first) and a 3-bit length minus one. Date word: year, month, day, each followed by a zero-based
+  flag, then bit 30 = BCD, bit 31 = BCD year. Time word: hour, minute, second, then bit 27 = BCD, bit 28 =
+  has seconds, bit 29 = Unix time. Years are two digits, 90–99 being 19xx.
 
 **Labels and selection-choice names are a separate, proprietary layer** (option → display name,
 selection value → choice name) that lives in the DLS client's **SQLite database**, not in
@@ -505,14 +528,67 @@ pieces NeoHub keeps:
 * **Labels.** A node's name is a phrase id (short + long) via the first `List<int>`
   (`allViewOptionDescriptionIndexes`) into the description pool; the ids resolve against
   `tblBasePhrases.fldABasePhraseID` in the same SQLite store as the choice names
-  (`IDlsLabelSource.GetPhrasesAsync`). Per-node **read-only** and **hidden** bits come from two
+  (`IDlsLabelSource.GetPhrasesAsync`). The text is a **template**: `{0}`–`{3}` are the option's category,
+  type, second-type and partition index (absent = 0), each plus the offset at that place in the
+  description's *args modifier*; `{4}` up are the current text of other options, which NeoHub leaves out.
+  A **choice's** text is a template too, filled from the argument strings stored with it in the option's
+  selection validater (`allViewOptionValidaterIndexes` → validater pool); the SQLite tables do not hold
+  them, and without them different choices read the same (`{0} Delay {1}`). Filled in by
+  [`DlsPhraseText`](../NeoHub/NeoHub/Services/DLSProNet/DlsPhraseText.cs). Per-node **read-only** and **hidden** bits come from two
   `BitArray`s (read-only first, then hidden).
+
+**Section numbers on screen** follow DLS's `GetSectionNumberAsString`: every number in its own brackets,
+padded to the digit count the `.sec.bin` stores beside it, e.g. `[000][001][001]` for zone 1's label. Then,
+when they apply: `#n` module number, ` > n` index within the section, and for an option whose mask is one bit
+` - n`, the toggle 1–8 (`[9] - n` when the bit is not in the mask's first byte). `[*]` in front marks a virtual
+section. The string after the transform assignments is the map's **prefix**, the section that leads to the device
+(shown in brackets in front, never sent). Written by
+[`DlsSectionText`](../NeoHub/NeoHub/Services/DLSProNet/DlsSectionText.cs). Options that share a section, such as
+the two lines of one label, show the same numbers. DLS's per-option overrides (version 14+) are not read.
 
 Validated to parse every `.vin` in the DLS 1.71 catalog; for `SCW9057_v1.0.vin`, 9 roots and 2192
 nodes reached (140 groups, all 2052 leaves). The tree (and its resolved phrase text) is also persisted
 into the standalone snapshot store so the grouping works with the DLS install gone.
 
 ---
+
+## Module discovery
+
+One connection reaches two devices that each have their own archive, and each identifies itself:
+
+| Device | Header | Example (`DeviceType` / `SoftwareVersion`) |
+|---|---|---|
+| Communicator | the cleartext header sent on connect | `0x0329` / `0x54` = TL280SM v5.4 |
+| Panel | the header returned to the relayed `0x21` during bring-online | `0x0120` / `0x13` = HS2032 v1.3 |
+
+**Choosing the archive.** `DeviceType` equals the archive's `DeviceTypeId` and `SoftwareVersion` its
+`DeviceVersionId`. Among variants of that version, `ApprovalID` 2 selects `CP-01`; otherwise the plain or
+`STND`/`NA` variant is used. With no archive for the exact version, NeoHub takes the newest older one (else the
+oldest) and warns, because sections may have moved. (`DlsArchiveIndex.ResolveBest`.)
+
+**Modules on the panel's bus** (keypads, expanders, …) have no archive on the Neo HS2032: their options are part
+of the panel's map. The panel reports them in sections `[9000, slot, n]`:
+
+| Slot | Module (`TypeId`) | | Slot | Module (`TypeId`) |
+|---|---|---|---|---|
+| 1–16 | Keypad (86) | | 461 | Wireless (394) |
+| 101+ | Zone expander (1107) | | 481 | Audio (391) |
+| 201+ | Low-current output (553) | | 501+ | Power supply (5075) |
+| 460 | Alternate communicator (396) | | 521+ | High-current output (89) |
+
+`n` = 1 model number (the Enrolled option maps to the same byte: non-zero means installed), 2 firmware (4 bytes:
+`01-1E-01-04` = 1.30.01.04), 3 hardware platform, 4 hardware revision. The communicator's Enrolled flag is instead
+bit `0x10` of section 382. As options these are category 22, `TypeId` = module type, `TypeIndex` = module number,
+`Type2Id` = field (1497 Enrolled, 5297 ModelNumber, 1735 FirmwareVersion).
+
+The decompiled DLS also has an auto-detect that reads `TypeId` 487/5445 options; that does not enumerate modules
+on the HS2032, whose map has a single 487 option.
+
+NeoHub (`DlsModuleDiscovery`) reads every Enrolled option, then model and firmware of the installed ones. Reads
+are batched into one range collection of at most 90 data bytes (the largest length byte seen in the sampled DLS logs is
+99); a NACKed batch is retried option by option. An option belongs to a module if it is that module's category 22
+option or is in category 13 (keypad, by `CategoryIndex`), 14 (wireless) or 34 (audio); all others belong to
+the panel.
 
 ## Worked examples
 
@@ -604,10 +680,11 @@ Both sit under the shared TLink link layer and reuse the same AES-ECB primitive 
   (category/type, enum value sets) come from bundled enum tables. See the option-catalog section.
 * **Numeric value codec** — a numeric/selection option's `NumberType` (width, endianness, ANSI-digit
   encoding) is captured from its option record, and `DlsValueCodec` decodes/encodes a value to and
-  from its section bytes, re-expressing the DLS client's `GetByteValue`/`SetByteValue`. The `/dls`
-  page shows the decoded value beside the raw hex on a read, and the write box takes either a typed
-  number (encoded by the codec) or raw hex, toggled per row; the confirm dialog shows the exact bytes.
-  A typed write is offered only when the codec's width matches the mapped section length.
+  from its section bytes, re-expressing the DLS client's `GetByteValue`/`SetByteValue`. The Installer
+  Console has **one control per option**, holding its value: a switch, a list, or a text, date or time
+  field. Opening a branch reads it into the controls; a changed control offers Write and Undo, and the
+  confirm dialog names the old and new value. Hex appears only for binary options and options whose type
+  is not known.
 * **Selection-choice names (reader)** — read from the user's own DLS install's **SQLite database**
   (DSC proprietary; never bundled or redistributed) by `DlsSqliteLabelSource` in the DLS library,
   behind `IDlsLabelSource`. Opened strictly read-only. The chain is **verified against a real DLS DB**
@@ -661,8 +738,9 @@ Both sit under the shared TLink link layer and reuse the same AES-ECB primitive 
   `.vin` resolves (with a flat-grid toggle), node names from `IDlsLabelSource.GetPhrasesAsync`, hidden
   nodes off by default, read-only leaves with no write field, and mapped options absent from the tree
   under a collapsible **Ungrouped** branch. The tree and its resolved phrase text are persisted into the
-  snapshot store (schema **v4**) so grouping survives the DLS install going away; a pre-v4 store is
-  re-imported to populate them. The `.displayOrder.bin` file is a flat within-group sort key, not the
+  snapshot store so grouping survives the DLS install going away. The schema is **v5** (v5 added transforms,
+  padding, bool states, date layouts and label arguments); an older store is not used, and the page asks for
+  a new import. The `.displayOrder.bin` file is a flat within-group sort key, not the
   hierarchy (refuted as the grouping source); within-group ordering by it is a deferred follow-up (the
   tree uses `.vin` file order today).
 
@@ -675,9 +753,10 @@ Both sit under the shared TLink link layer and reuse the same AES-ECB primitive 
   verified against a real DLS database, but no end-to-end read has been driven from a live panel whose
   `DeviceHeader` supplies the identity. Confirm that a connected panel's reported `DeviceType` /
   `SoftwareVersion` / `MarketID` / `ApprovalID` select the expected `tblDevice` row on real hardware.
-* **Module auto-detect** — the bridged modules (panel + communicator + keypads) can be
-  enumerated from the connected device's module table; NeoHub currently selects an archive
-  manually / by connected-device type.
+* **Module discovery on real hardware** — the slot layout and the keypad/communicator values come from a
+  decrypted DLS session log, and NeoHub's discovery has been exercised against a simulated panel only.
+  Not yet confirmed: that a real panel accepts the batched `0xF1` reads NeoHub composes, and how DLS turns
+  the wire `ModelNumber` byte into its own value (wire `0x59`, DLS shows 16), so NeoHub shows it raw.
 * **Non-`CAFE` console passwords / non-default access codes** — behaviour with configured
   credentials is inferred from the decompile, not yet observed.
 
@@ -725,6 +804,12 @@ NeoHub's own NEO-installer tool, not a DLS clone. Protocol and technical terms k
 (`DLSProNet`, section numbers, `OptionId`, the value codec); only the code that reads DSC's
 **copyrighted labels and parameter data** from a preexisting DLS install is isolated in its own
 assembly, so NeoHub never bundles or redistributes that data.
+
+The page asks for no template: on connect it identifies both devices, loads their archives, reads the module list
+and shows one tree with a branch per device. The **Modules** card lists what was found, with a switch per device
+and per installed module that hides its options; modules that are not installed share one switch, off by default.
+`MudTreeView` renders the children of closed branches too (over a million page elements for an HS2032), so the page gives
+a closed branch a single stand-in child and splits branches of more than 200 children into ranges.
 
 * `DSC.TLink` — the wire SDK: transport, crypto, session/instruction layer, section-number read/write,
   the option map/graph **types** (`DlsOptionMap`, `DlsDeviceOptions`, `DlsDevice`, `OptionId`) and the

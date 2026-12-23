@@ -14,6 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+using System.Globalization;
 using System.Text;
 
 namespace DSC.TLink.DLSProNet;
@@ -87,6 +88,18 @@ public sealed record DlsStringEncoding
     /// <summary>The ordered segments, for <see cref="DlsEncodingKind.Mixed"/>.</summary>
     public IReadOnlyList<DlsMixedSegment>? Mixed { get; init; }
 
+    /// <summary>What fills an unused text field, NUL included; null when unknown.</summary>
+    public char? Pad { get; init; }
+
+    /// <summary>Whether the padding goes before the text rather than after it.</summary>
+    public bool PadLeft { get; init; }
+
+    /// <summary>The text always fills its field: nothing is padded or trimmed.</summary>
+    public bool FixedLength { get; init; }
+
+    /// <summary>A fixed-length BCD text has an odd number of digits, so one digit of the field is padding.</summary>
+    public bool OddLength { get; init; }
+
     /// <summary>A plain code-page encoding (the common string case).</summary>
     public static DlsStringEncoding ForCodePage(int codePage) =>
         new() { Kind = DlsEncodingKind.CodePage, CodePage = codePage };
@@ -95,11 +108,9 @@ public sealed record DlsStringEncoding
 /// <summary>
 /// Decodes/encodes a string option's value to and from its raw section bytes, per its
 /// <see cref="DlsStringEncoding"/>. Re-expresses the DLS client's string-option encoders
-/// (code pages, packed BCD, IPv4, number-as-text, and the DSC-specific tables). Decode is
-/// additive — the UI keeps the raw hex beside it — so the exotic kinds decode best-effort and
-/// fall back to false (hex) where their exact algorithm is not pinned down. Encode is implemented
-/// only for the kinds that round-trip unambiguously (code page, IPv4, BCD); other kinds return null
-/// so the caller keeps a raw-hex write field.
+/// (code pages, packed BCD, IPv4, number-as-text, and the DSC-specific tables). Decode returns false
+/// where a kind's data was not captured. Encode covers the kinds an installer can set; the version
+/// kinds and the special tables are display-only.
 /// </summary>
 public static class DlsStringCodec
 {
@@ -116,16 +127,29 @@ public static class DlsStringCodec
                 return true;
 
             case DlsEncodingKind.Bcd:
+                text = enc.Pad is null ? DecodeBcd(bytes) : Unpad(Convert.ToHexString(bytes), enc);
+                return true;
+
+            case DlsEncodingKind.FirmwareHex:
+                if (bytes.Length != 4) return false;
+                text = $"{bytes[0]}.{TwoDigits(bytes[1], "D2")}.{TwoDigits(bytes[2], "D2")}.{TwoDigits(bytes[3], "D2")}";
+                return true;
+
             case DlsEncodingKind.FirmwareBcd:
+                if (bytes.Length != 4) return false;
+                text = $"{bytes[0]:X}.{TwoDigits(bytes[1], "X2")}.{TwoDigits(bytes[2], "X2")}.{TwoDigits(bytes[3], "X2")}";
+                return true;
+
             case DlsEncodingKind.HardwareBcd:
-                text = DecodeBcd(bytes);
+                if (bytes.Length != 2) return false;
+                text = bytes[0] == 0 && bytes[1] == 0 ? "0000" : $"UA{(bytes[0] << 8) | bytes[1]:X}";
                 return true;
 
             case DlsEncodingKind.CodePage:
-                return TryDecodeCodePage(bytes, enc.CodePage ?? 20127 /* US-ASCII */, out text);
+                return TryDecodeCodePage(bytes, enc, out text);
 
             case DlsEncodingKind.DscUnicode:
-                return TryDecodeDscUnicode(bytes, out text);
+                return TryDecodeDscUnicode(bytes, enc, out text);
 
             case DlsEncodingKind.Number:
             case DlsEncodingKind.LookupNumber:
@@ -137,33 +161,67 @@ public static class DlsStringCodec
             case DlsEncodingKind.Mixed:
                 return TryDecodeMixed(bytes, enc, out text);
 
-            default: // FirmwareHex and anything unforeseen: let the raw hex speak.
+            default:
                 return false;
         }
+
+        static string TwoDigits(byte b, string format) => b == 0 ? "0" : b.ToString(format);
     }
 
-    public static byte[]? Encode(string text, DlsStringEncoding enc)
+    /// <summary>
+    /// The <paramref name="length"/> bytes that store <paramref name="text"/>, padded as the option
+    /// asks, or null when the text does not fit or has a character the encoding cannot store.
+    /// </summary>
+    public static byte[]? Encode(string text, DlsStringEncoding enc, int length)
     {
         if (text is null || enc is null) return null;
-        switch (enc.Kind)
+        var bytes = enc.Kind switch
         {
-            case DlsEncodingKind.IPv4:
-                return EncodeIPv4(text);
-            case DlsEncodingKind.Bcd:
-            case DlsEncodingKind.FirmwareBcd:
-            case DlsEncodingKind.HardwareBcd:
-                return EncodeBcd(text);
-            case DlsEncodingKind.CodePage:
-                return EncodeCodePage(text, enc.CodePage ?? 20127);
-            default:
-                return null; // exotic kinds: caller keeps the raw-hex write field.
-        }
+            DlsEncodingKind.IPv4 => EncodeIPv4(text),
+            DlsEncodingKind.Bcd => EncodeBcd(text, enc, length),
+            DlsEncodingKind.CodePage => EncodeText(CodePageOf(enc), text, ' ', enc, length),
+            DlsEncodingKind.DscUnicode => EncodeText(Encoding.Unicode, text, ' ', enc, length),
+            DlsEncodingKind.Number => EncodeNumber(text, enc),
+            DlsEncodingKind.LookupNumber => EncodeLookup(text, enc),
+            _ => null,
+        };
+        return bytes?.Length == length ? bytes : null;
     }
+
+    /// <summary>Longest text a field of <paramref name="length"/> bytes holds; null when that is not a simple count.</summary>
+    public static int? MaxChars(DlsStringEncoding enc, int length) => enc.Kind switch
+    {
+        DlsEncodingKind.CodePage => length,
+        DlsEncodingKind.DscUnicode => length / 2,
+        DlsEncodingKind.Bcd => length * 2 - (enc.FixedLength && enc.OddLength ? 1 : 0),
+        _ => null,
+    };
 
     /// <summary>Whether <see cref="Encode"/> supports this encoding (so the UI can offer a typed field).</summary>
     public static bool CanEncode(DlsStringEncoding? enc) => enc?.Kind is
-        DlsEncodingKind.IPv4 or DlsEncodingKind.Bcd or DlsEncodingKind.FirmwareBcd
-        or DlsEncodingKind.HardwareBcd or DlsEncodingKind.CodePage;
+        DlsEncodingKind.IPv4 or DlsEncodingKind.Bcd or DlsEncodingKind.CodePage
+        or DlsEncodingKind.DscUnicode or DlsEncodingKind.Number or DlsEncodingKind.LookupNumber;
+
+    // ---- padding -------------------------------------------------------------------------
+
+    private static string Unpad(string text, DlsStringEncoding enc)
+    {
+        if (enc.FixedLength)
+        {
+            if (enc.Kind != DlsEncodingKind.Bcd || !enc.OddLength || text.Length == 0) return text;
+            return enc.PadLeft ? text[1..] : text[..^1];
+        }
+        int end = text.IndexOf('\0');
+        if (end >= 0) text = text[..end];
+        return enc.PadLeft ? text.TrimStart(enc.Pad!.Value) : text.TrimEnd(enc.Pad!.Value);
+    }
+
+    // To a field of `width` characters, or null when the text is too long, or too short for a fixed one.
+    private static string? PadTo(string text, char pad, DlsStringEncoding enc, int width)
+    {
+        if (text.Length > width || (enc.FixedLength && text.Length != width)) return null;
+        return enc.PadLeft ? text.PadLeft(width, pad) : text.PadRight(width, pad);
+    }
 
     // ---- BCD -----------------------------------------------------------------------------
 
@@ -187,65 +245,55 @@ public static class DlsStringCodec
         }
     }
 
-    private static byte[]? EncodeBcd(string text)
+    // Some options pad with a character that is not a digit; their text has to fill the field.
+    private static byte[]? EncodeBcd(string text, DlsStringEncoding enc, int length)
     {
-        var digits = new List<int>();
-        foreach (var c in text)
-        {
-            if (char.IsWhiteSpace(c)) continue;
-            int v = Uri.IsHexDigit(c) ? Convert.ToInt32(c.ToString(), 16) : -1;
-            if (v < 0 || v == 0x0F) return null;       // 0xF is reserved for pad
-            digits.Add(v);
-        }
-        var bytes = new List<byte>((digits.Count + 1) / 2);
-        for (int i = 0; i < digits.Count; i += 2)
-        {
-            int hi = digits[i];
-            int lo = i + 1 < digits.Count ? digits[i + 1] : 0x0F; // pad the trailing nibble
-            bytes.Add((byte)((hi << 4) | lo));
-        }
-        return bytes.ToArray();
+        char pad = enc.Pad ?? 'F';
+        if (enc.FixedLength && enc.OddLength && text.Length == length * 2 - 1)
+            text = enc.PadLeft ? pad + text : text + pad;
+        var digits = PadTo(text, pad, enc, length * 2);
+        return digits is not null && digits.All(char.IsAsciiHexDigit) ? Convert.FromHexString(digits) : null;
     }
 
     // ---- code page -----------------------------------------------------------------------
 
-    private static bool TryDecodeCodePage(byte[] bytes, int codePage, out string text)
+    // Null when the code page is not available (no provider registered).
+    private static Encoding? CodePageOf(DlsStringEncoding enc)
     {
-        text = "";
-        try
-        {
-            var encoding = codePage is 20127 or 0 ? Encoding.ASCII : Encoding.GetEncoding(codePage);
-            text = encoding.GetString(bytes).Trim('\0', ' ');
-            return true;
-        }
-        catch (ArgumentException) { return false; }      // code page not available (no provider) → hex
-        catch (NotSupportedException) { return false; }
-    }
-
-    private static byte[]? EncodeCodePage(string text, int codePage)
-    {
-        try
-        {
-            var encoding = codePage is 20127 or 0 ? Encoding.ASCII : Encoding.GetEncoding(codePage);
-            return encoding.GetBytes(text);
-        }
+        int codePage = enc.CodePage ?? 20127; // US-ASCII
+        try { return codePage is 20127 or 0 ? Encoding.ASCII : Encoding.GetEncoding(codePage); }
         catch (ArgumentException) { return null; }
         catch (NotSupportedException) { return null; }
+    }
+
+    private static bool TryDecodeCodePage(byte[] bytes, DlsStringEncoding enc, out string text)
+    {
+        text = CodePageOf(enc)?.GetString(bytes)!;
+        if (text is null) { text = ""; return false; }
+        text = enc.Pad is null ? text.Trim('\0', ' ') : Unpad(text, enc);
+        return true;
+    }
+
+    private static byte[]? EncodeText(Encoding? encoding, string text, char defaultPad, DlsStringEncoding enc, int length)
+    {
+        if (encoding is null) return null;
+        int charSize = encoding.GetByteCount(" ");
+        if (length % charSize != 0 || PadTo(text, enc.Pad ?? defaultPad, enc, length / charSize) is not { } field) return null;
+        var bytes = encoding.GetBytes(field);
+        return encoding.GetString(bytes) == field ? bytes : null; // a character it cannot store comes back as '?'
     }
 
     // ---- DSC unicode ---------------------------------------------------------------------
 
     // UTF-16 little-endian, confirmed against real HS-panel label reads (e.g. 5A 00 6F 00 = "Zo…").
-    private static bool TryDecodeDscUnicode(byte[] bytes, out string text)
+    // A blank position can also read back as FF FF.
+    private static bool TryDecodeDscUnicode(byte[] bytes, DlsStringEncoding enc, out string text)
     {
         text = "";
         if (bytes.Length % 2 != 0) return false;
-        try
-        {
-            text = Encoding.Unicode.GetString(bytes).Trim('\0', ' ');
-            return true;
-        }
-        catch (ArgumentException) { return false; }
+        text = Encoding.Unicode.GetString(bytes).Replace('\uffff', ' ');
+        text = enc.Pad is null ? text.Trim('\0', ' ') : Unpad(text, enc);
+        return true;
     }
 
     // ---- number / lookup -----------------------------------------------------------------
@@ -256,15 +304,32 @@ public static class DlsStringCodec
         if (enc.NumberType is not { } nt) return false;
         if (!DlsValueCodec.TryDecode(bytes, nt, out var value)) return false;
 
-        if (enc.Kind == DlsEncodingKind.LookupNumber && enc.Lookup is { } lookup
-            && value >= int.MinValue && value <= int.MaxValue
-            && lookup.TryGetValue((int)value, out var label))
+        if (enc.Kind == DlsEncodingKind.LookupNumber)
         {
-            text = label;
+            if (value is < int.MinValue or > int.MaxValue || enc.Lookup?.TryGetValue((int)value, out var label) != true)
+                return false;
+            text = label!;
             return true;
         }
-        text = value.ToString();
+
+        text = value.ToString(enc.NumberFormat, CultureInfo.InvariantCulture);
         return true;
+    }
+
+    private static byte[]? EncodeNumber(string text, DlsStringEncoding enc)
+    {
+        if (enc.NumberType is not { } type) return null;
+        var style = (NumberStyles)(enc.NumberStyle ?? (int)NumberStyles.Integer);
+        return long.TryParse(text, style, CultureInfo.InvariantCulture, out var value)
+            ? DlsValueCodec.EncodeExact(value, type) : null;
+    }
+
+    private static byte[]? EncodeLookup(string text, DlsStringEncoding enc)
+    {
+        if (enc.NumberType is not { } type || enc.Lookup is not { } lookup) return null;
+        foreach (var (value, label) in lookup.OrderBy(kv => kv.Key))
+            if (label == text) return DlsValueCodec.EncodeExact(value, type);
+        return null;
     }
 
     // ---- DSC special byte→char table -----------------------------------------------------

@@ -50,6 +50,7 @@ public sealed class DlsSnapshotImportTests : IDisposable
         IsDefaultCommand = 243,
         ResetToDefaultCommand = 244,
         IsDefaultResponseCommand = 243,
+        SectionNumberPrefix = "851",
         Options = new[]
         {
             new OptionSectionMap
@@ -65,6 +66,15 @@ public sealed class DlsSnapshotImportTests : IDisposable
                         Virtual = false,
                         Length = 1,
                         Mask = new byte[] { 0x0F },
+                    },
+                },
+                Transforms = new[]
+                {
+                    new DlsByteTransform
+                    {
+                        Kind = DlsByteTransformKind.Substitute,
+                        From = new[] { new byte[] { 0, 1 } },
+                        To = new[] { new byte[] { 3, 7 } },
                     },
                 },
             },
@@ -84,7 +94,7 @@ public sealed class DlsSnapshotImportTests : IDisposable
         Options = new[]
         {
             new DlsOption { Option = Sel, DataType = DlsOptionDataType.Selection, NumberType = DlsNumberType.ByteType },
-            new DlsOption { Option = Bool, DataType = DlsOptionDataType.Bool },
+            new DlsOption { Option = Bool, DataType = DlsOptionDataType.Bool, BoolStates = new(new byte[] { 0 }, new byte[] { 0xAA }, true) },
         },
     };
 
@@ -120,6 +130,7 @@ public sealed class DlsSnapshotImportTests : IDisposable
         Assert.NotNull(map);
         Assert.Equal((ushort)241, map!.UploadCommand);
         Assert.Equal((ushort)244, map.ResetToDefaultCommand);
+        Assert.Equal("851", map.SectionNumberPrefix);
         Assert.Equal(2, map.Options.Count);
         var selMap = map.Options.Single(o => o.Option.CategoryId == 10);
         Assert.Equal((ushort)100, selMap.Sections[0].SectionNumbers[0]);
@@ -131,6 +142,9 @@ public sealed class DlsSnapshotImportTests : IDisposable
         var selOpt = graph!.Options.Single(o => o.Option.CategoryId == 10);
         Assert.Equal(DlsOptionDataType.Selection, selOpt.DataType);
         Assert.Equal(DlsNumberType.ByteType, selOpt.NumberType);
+        Assert.Equal(new byte[] { 7 }, selMap.ToSectionBytes(new byte[] { 1 }));
+        var boolOpt = graph.Options.Single(o => o.Option.CategoryId == 2);
+        Assert.Equal(new byte[] { 0xAA }, boolOpt.BoolStates!.Off);
 
         // Label source reconstructed from the snapshot.
         var snapLabels = new SnapshotLabelSource(store);
@@ -253,7 +267,7 @@ public sealed class DlsSnapshotImportTests : IDisposable
         public IReadOnlyList<DlsArchiveEntry> Entries => _entries;
         public IReadOnlyList<DlsArchiveEntry> FindCandidates(ushort deviceType) =>
             _entries.Where(e => e.DeviceTypeId == deviceType).ToList();
-        public DlsArchiveEntry? ResolveBest(DeviceHeader header) => _entries[0];
+        public DlsArchiveMatch? ResolveBest(DeviceHeader header) => new(_entries[0], true);
         public Task<DlsOptionMap?> LoadSectionMapAsync(DlsArchiveEntry entry, CancellationToken ct = default) =>
             Task.FromResult<DlsOptionMap?>(_map);
         public Task<DlsDeviceOptions?> LoadDeviceOptionsAsync(DlsArchiveEntry entry, CancellationToken ct = default) =>
@@ -278,7 +292,7 @@ public sealed class DlsSnapshotImportTests : IDisposable
         public IReadOnlyList<DlsArchiveEntry> Entries => new[] { _entry };
         public IReadOnlyList<DlsArchiveEntry> FindCandidates(ushort deviceType) =>
             Entries.Where(e => e.DeviceTypeId == deviceType).ToList();
-        public DlsArchiveEntry? ResolveBest(DeviceHeader header) => _entry;
+        public DlsArchiveMatch? ResolveBest(DeviceHeader header) => new(_entry, true);
         public Task<DlsOptionMap?> LoadSectionMapAsync(DlsArchiveEntry entry, CancellationToken ct = default) =>
             Task.FromResult<DlsOptionMap?>(_map);
         public Task<DlsDeviceOptions?> LoadDeviceOptionsAsync(DlsArchiveEntry entry, CancellationToken ct = default) =>

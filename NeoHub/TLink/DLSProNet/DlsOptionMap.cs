@@ -16,6 +16,8 @@
 
 using System.Linq;
 
+using System.Numerics;
+
 namespace DSC.TLink.DLSProNet;
 
 /// <summary>
@@ -81,7 +83,7 @@ public sealed record MappedSection
 
     public bool Virtual { get; init; }
 
-    /// <summary>Per-sub-section lengths carried by the section id; often empty.</summary>
+    /// <summary>How many digits each of <see cref="SectionNumbers"/> is written with (3 for <c>001</c>); may be empty.</summary>
     public IReadOnlyList<byte> SubSectionLengths { get; init; } = Array.Empty<byte>();
 
     /// <summary>Total response bytes for this section (the map's own length byte).</summary>
@@ -118,6 +120,83 @@ public sealed record OptionSectionMap
 {
     public required OptionId Option { get; init; }
     public required IReadOnlyList<MappedSection> Sections { get; init; }
+
+    /// <summary>Steps from the option's value to its section bytes, in write order; usually none or one.</summary>
+    public IReadOnlyList<DlsByteTransform> Transforms { get; init; } = Array.Empty<DlsByteTransform>();
+
+    // The mask of every section byte in order; a section without one uses all its bits.
+    private IEnumerable<byte> SectionMasks => Sections.SelectMany(s =>
+        Enumerable.Range(0, s.Length).Select(i => s.Mask is { } m && i < m.Count ? m[i] : (byte)0xFF));
+
+    /// <summary>Length of the option's own value: section bytes with no bit in the mask are not part of it.</summary>
+    public int ValueLength =>
+        Transforms.Reverse().Aggregate(SectionMasks.Count(m => m != 0), (length, t) => t.ValueLength(length));
+
+    /// <summary>
+    /// The option's value out of its concatenated section bytes: neighbours' bits dropped, each masked
+    /// byte shifted down to bit 0, then the transforms undone. Null when the bytes are the wrong length
+    /// or a transform table does not list them.
+    /// </summary>
+    public byte[]? ToValue(ReadOnlySpan<byte> sectionBytes)
+    {
+        var masks = SectionMasks.ToArray();
+        if (sectionBytes.Length != masks.Length) return null;
+
+        var packed = new List<byte>(masks.Length);
+        for (int i = 0; i < masks.Length; i++)
+            if (masks[i] != 0)
+                packed.Add((byte)((sectionBytes[i] & masks[i]) >> BitOperations.TrailingZeroCount(masks[i])));
+
+        byte[]? value = packed.ToArray();
+        for (int i = Transforms.Count - 1; i >= 0 && value is not null; i--)
+            value = Transforms[i].FromSection(value);
+        return value;
+    }
+
+    /// <summary>
+    /// The reverse of <see cref="ToValue"/>: the section bytes to write for a value, with zeros in the
+    /// bits that are not this option's. Null when the value does not fit.
+    /// </summary>
+    public byte[]? ToSectionBytes(byte[] value)
+    {
+        byte[]? packed = value;
+        foreach (var transform in Transforms)
+            if ((packed = transform.ToSection(packed)) is null) return null;
+
+        var masks = SectionMasks.ToArray();
+        if (packed.Length != masks.Count(m => m != 0)) return null;
+
+        var result = new byte[masks.Length];
+        int next = 0;
+        for (int i = 0; i < masks.Length; i++)
+        {
+            if (masks[i] == 0) continue;
+            int shifted = packed[next++] << BitOperations.TrailingZeroCount(masks[i]);
+            if ((shifted & ~masks[i]) != 0) return null;
+            result[i] = (byte)shifted;
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Whether any bit belonging to this option is set in <paramref name="value"/> (the option's
+    /// concatenated section bytes). A read returns whole bytes, so for a bit-masked option the other
+    /// bits belong to its neighbours and must be ignored.
+    /// </summary>
+    public bool AnyBitSet(ReadOnlySpan<byte> value)
+    {
+        int offset = 0;
+        foreach (var section in Sections)
+        {
+            for (int i = 0; i < section.Length && offset < value.Length; i++, offset++)
+            {
+                byte mask = section.Mask is { } m && i < m.Count ? m[i] : (byte)0xFF;
+                if ((value[offset] & mask) != 0)
+                    return true;
+            }
+        }
+        return false;
+    }
 }
 
 /// <summary>
@@ -136,4 +215,10 @@ public sealed class DlsOptionMap
     public required ushort ResetToDefaultCommand { get; init; }
     public required ushort IsDefaultResponseCommand { get; init; }
     public required IReadOnlyList<OptionSectionMap> Options { get; init; }
+
+    /// <summary>
+    /// The section an installer enters to reach this device's sections (a communicator's 851), written in
+    /// front of them for display only and never sent; empty when there is none.
+    /// </summary>
+    public string SectionNumberPrefix { get; init; } = "";
 }

@@ -48,6 +48,9 @@ public sealed class SnapshotStore
     /// <summary>True when an imported index with at least one device is present (cached; see <see cref="Refresh"/>).</summary>
     public bool HasData => _hasData;
 
+    /// <summary>True when there is an import, but in a layout this version does not read.</summary>
+    public bool IsOutdated => !_hasData && File.Exists(_indexPath);
+
     /// <summary>Bumped whenever the store may have changed, so readers and caches rebuild.</summary>
     public int Generation { get; private set; }
 

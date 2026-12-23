@@ -116,7 +116,7 @@ public sealed class DlsOptionNaming : IDlsOptionNaming
 
     /// <summary>Insert spaces at camel-case boundaries so <c>CommandOutputLabel2</c> reads as
     /// <c>Command Output Label 2</c>. A light touch — the identifier is still recognizable.</summary>
-    private static string? Humanize(string? name)
+    internal static string? Humanize(string? name)
     {
         if (string.IsNullOrEmpty(name))
             return name;

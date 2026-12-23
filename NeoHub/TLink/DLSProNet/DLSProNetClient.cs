@@ -152,8 +152,18 @@ public sealed class DlsPanelSession : IAsyncDisposable
         _tcpClient = tcpClient;
     }
 
-    /// <summary>The panel's device header, parsed from its first cleartext message.</summary>
+    /// <summary>
+    /// The header of the device that owns the socket, parsed from its first cleartext message. Over IP
+    /// this is the communicator (e.g. a TL280), not the panel behind it; see <see cref="PanelHeader"/>.
+    /// </summary>
     public DeviceHeader DeviceHeader => _session.DeviceHeader;
+
+    /// <summary>
+    /// The header the panel behind the communicator returned during bring-online, or null when it did
+    /// not answer. Together with <see cref="DeviceHeader"/> this identifies every device with its own
+    /// option store on the connection.
+    /// </summary>
+    public DeviceHeader? PanelHeader => _session.OnlineHeader;
 
     /// <summary>True once a session key was derived from the header and encryption is active.</summary>
     public bool EncryptionActive => _session.EncryptionActive;

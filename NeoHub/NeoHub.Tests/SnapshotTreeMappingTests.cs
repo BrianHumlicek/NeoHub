@@ -25,8 +25,9 @@ public class SnapshotTreeMappingTests
     [Fact]
     public void Tree_round_trips_through_the_snapshot_dtos()
     {
+        var arguments = new Dictionary<int, IReadOnlyList<string>> { [5] = new[] { "005", "1" } };
         var leafA = new DlsViewOptionNode { Option = Id(1, 1), Kind = DlsViewOptionKind.Bool, ShortPhraseId = 100 };
-        var leafB = new DlsViewOptionNode { Option = Id(1, 3), Kind = DlsViewOptionKind.Number, ShortPhraseId = 201, ReadOnly = true };
+        var leafB = new DlsViewOptionNode { Option = Id(1, 3), Kind = DlsViewOptionKind.Number, ShortPhraseId = 201, ReadOnly = true, LabelOffsets = new short[] { 0, 1 }, ChoiceArguments = arguments };
         var sub = new DlsViewOptionNode { Option = Id(1, 2), Kind = DlsViewOptionKind.Group };
         sub.Children.Add(leafB);
         var root = new DlsViewOptionNode { Option = Id(2, 40), Kind = DlsViewOptionKind.Group, LongPhraseId = 303 };
@@ -78,6 +79,9 @@ public class SnapshotTreeMappingTests
         Assert.Equal(DlsViewOptionKind.Number, b.Kind);
         Assert.Equal(201u, b.ShortPhraseId);
         Assert.True(b.ReadOnly);
+        Assert.Equal(new short[] { 0, 1 }, b.LabelOffsets);
+        Assert.Equal(new[] { "005", "1" }, b.ChoiceArguments![5]);
+        Assert.Null(a.ChoiceArguments);
 
         // ByOption is keyed by OptionId and resolves back to the same node instances.
         Assert.Same(b, back.ByOption[Id(1, 3)]);

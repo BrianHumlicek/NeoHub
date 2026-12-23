@@ -37,7 +37,7 @@ internal enum ViewOptionType : byte
     ViewOptionGroup,
 }
 
-// The ValidaterType tag (a byte enum). Only the five the catalog emits are advanced past; the rest throw.
+// The ValidaterType tag (a byte enum). Only the five the catalog emits are read; the rest throw.
 internal enum ValidaterType : byte
 {
     DateTimeValidate = 0,
@@ -113,7 +113,8 @@ internal static class DlsViewDeviceReader
         SkipIntListTable(reader);                // allActionActionIndexes
         SkipIntListTable(reader);                // allActionOptionIndexes
         SkipIntListTable(reader);                // allValidatorOptionIndexes
-        SkipIntPairTable(reader);                // allViewOptionValidaterIndexes
+        // allViewOptionValidaterIndexes: option index -> validater pool index.
+        var validaterIndexes = ReadIntPairTable(reader);
         SkipIntPairTable(reader);                // allViewFunctionOptionParameterIndexes
 
         // allViewOptionGroupViewOptionIndexes: group option index -> [leaf indexes (+ self), sub-group
@@ -127,19 +128,20 @@ internal static class DlsViewDeviceReader
 
         // ---- description pool (display-name phrase ids) -----------------------------------
         int descriptionCount = reader.ReadOptimizedInt32();
-        var descriptions = new (uint Short, uint Long)[descriptionCount];
+        var descriptions = new (uint Short, uint Long, short[]? Offsets)[descriptionCount];
         for (int i = 0; i < descriptionCount; i++)
         {
             uint shortPhrase = reader.ReadUInt32();
             uint longPhrase = reader.ReadUInt32();
-            reader.ReadInt16Array();             // args modifier (not kept)
-            descriptions[i] = (shortPhrase, longPhrase);
+            var offsets = reader.ReadInt16Array(); // args modifier
+            descriptions[i] = (shortPhrase, longPhrase, offsets is { Length: > 0 } ? offsets : null);
         }
 
-        // ---- validater pool (advanced past) -----------------------------------------------
+        // ---- validater pool (only the choices' text arguments are kept) --------------------
         int validaterCount = reader.ReadOptimizedInt32();
+        var choiceArguments = new IReadOnlyDictionary<int, IReadOnlyList<string>>?[validaterCount];
         for (int i = 0; i < validaterCount; i++)
-            SkipValidater(reader);
+            choiceArguments[i] = ReadValidater(reader);
 
         // ---- view option list -------------------------------------------------------------
         var options = new List<(ViewOptionType Type, OptionId Id, DlsViewOptionKind Kind)>();
@@ -165,7 +167,7 @@ internal static class DlsViewDeviceReader
         }
 
         // ---- assemble the tree ------------------------------------------------------------
-        return BuildTree(options, descriptionIndexes, descriptions, readOnly, hidden, groupChildIndexes,
+        return BuildTree(options, descriptionIndexes, descriptions, validaterIndexes, choiceArguments, readOnly, hidden, groupChildIndexes,
             rootIndexes, deviceTypeId, deviceVersionId, deviceType, deviceVersion, deviceVariant);
     }
 
@@ -174,7 +176,9 @@ internal static class DlsViewDeviceReader
     private static DlsOptionTree BuildTree(
         List<(ViewOptionType Type, OptionId Id, DlsViewOptionKind Kind)> options,
         List<int> descriptionIndexes,
-        (uint Short, uint Long)[] descriptions,
+        (uint Short, uint Long, short[]? Offsets)[] descriptions,
+        Dictionary<int, int> validaterIndexes,
+        IReadOnlyDictionary<int, IReadOnlyList<string>>?[] choiceArguments,
         BitArray? readOnly,
         BitArray? hidden,
         List<(int Group, List<List<int>> Lists)> groupChildIndexes,
@@ -185,10 +189,10 @@ internal static class DlsViewDeviceReader
         var nodes = new DlsViewOptionNode[n];
         for (int i = 0; i < n; i++)
         {
-            (uint shortPhrase, uint longPhrase) = i < descriptionIndexes.Count
+            (uint shortPhrase, uint longPhrase, short[]? offsets) = i < descriptionIndexes.Count
                 && descriptionIndexes[i] >= 0 && descriptionIndexes[i] < descriptions.Length
                     ? descriptions[descriptionIndexes[i]]
-                    : (0u, 0u);
+                    : (0u, 0u, null);
 
             nodes[i] = new DlsViewOptionNode
             {
@@ -196,6 +200,9 @@ internal static class DlsViewDeviceReader
                 Kind = options[i].Kind,
                 ShortPhraseId = shortPhrase,
                 LongPhraseId = longPhrase,
+                LabelOffsets = offsets,
+                ChoiceArguments = validaterIndexes.TryGetValue(i, out int v) && v >= 0 && v < choiceArguments.Length
+                    ? choiceArguments[v] : null,
                 ReadOnly = Flag(readOnly, i),
                 Hidden = Flag(hidden, i),
             };
@@ -281,6 +288,18 @@ internal static class DlsViewDeviceReader
         }
     }
 
+    private static Dictionary<int, int> ReadIntPairTable(FastSerializationReader reader)
+    {
+        int count = reader.ReadOptimizedInt32();
+        var table = new Dictionary<int, int>(count);
+        for (int i = 0; i < count; i++)
+        {
+            int key = reader.ReadOptimizedInt32();
+            table[key] = reader.ReadOptimizedInt32();
+        }
+        return table;
+    }
+
     // allViewOptionGroupViewOptionIndexes: an optimized count then that many
     // (optimized group index, optimized sub-list count, that many int-lists).
     private static List<(int Group, List<List<int>> Lists)> ReadGroupViewOptionIndexes(FastSerializationReader reader)
@@ -299,9 +318,10 @@ internal static class DlsViewDeviceReader
         return table;
     }
 
-    // ---- validaters (advance only) -------------------------------------------------------
+    // ---- validaters -------------------------------------------------------
 
-    private static void SkipValidater(FastSerializationReader reader)
+    // Advances past a validater; for a selection, returns the arguments of its choices' display text.
+    private static IReadOnlyDictionary<int, IReadOnlyList<string>>? ReadValidater(FastSerializationReader reader)
     {
         var type = (ValidaterType)reader.ReadByte();
         switch (type)
@@ -332,13 +352,15 @@ internal static class DlsViewDeviceReader
             case ValidaterType.SelectionValidate:
                 reader.ReadUInt32();
                 int phraseCount = reader.ReadOptimizedInt32();
+                var arguments = new Dictionary<int, IReadOnlyList<string>>();
                 for (int i = 0; i < phraseCount; i++)
                 {
                     reader.ReadUInt32();                 // PhraseMapping: phrase
-                    reader.ReadInt32();                  //                selectionId
-                    reader.ReadObjectArrayStrings();     //                args
+                    int selection = reader.ReadInt32();  //                selectionId
+                    if (reader.ReadObjectArrayStrings() is { Length: > 0 } args)
+                        arguments[selection] = Array.ConvertAll(args, a => a ?? "");
                 }
-                break;
+                return arguments.Count > 0 ? arguments : null;
 
             case ValidaterType.StringValidate:
                 reader.ReadString();
@@ -352,6 +374,7 @@ internal static class DlsViewDeviceReader
                 throw new NotSupportedException(
                     $"ValidaterType {type} is not supported (not present in the catalog).");
         }
+        return null;
     }
 
     // ---- view options --------------------------------------------------------------------
