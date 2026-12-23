@@ -447,7 +447,13 @@
                 foreach (var row in _rows)
                 {
                     if (row.DataType is DlsOptionDataType.Selection or DlsOptionDataType.Function)
+                    {
                         row.SelectionChoices = await Labels.GetSelectionChoicesAsync(entry, row.Option, _cts.Token);
+                        // When named choices resolved and the value encodes numerically, default the write
+                        // field to the labelled dropdown rather than the raw-number/hex field.
+                        if (row.SelectionChoices is { Count: > 0 } && row.IsNumericTypeable)
+                            row.UseTypedInput = true;
+                    }
                 }
             }
 
@@ -886,7 +892,19 @@
             }
             else
             {
-                @if (row.CanTypeValue && row.UseTypedInput)
+                @if (row.CanTypeValue && row.UseTypedInput && row.SelectionChoices is { Count: > 0 } choices && row.IsNumericTypeable)
+                {
+                    @* A selection with named choices: pick the labelled value; it writes through the same
+                       numeric encode path as the typed number field (the chosen choice's raw value). *@
+                    <MudSelect T="string" @bind-Value="row.EditValue" Margin="Margin.Dense" Dense="true"
+                               Variant="Variant.Outlined" Placeholder="choose" Style="min-width:160px;">
+                        @foreach (var choice in choices)
+                        {
+                            <MudSelectItem T="string" Value="@choice.Value.ToString()">@choice.Label (@choice.Value)</MudSelectItem>
+                        }
+                    </MudSelect>
+                }
+                else if (row.CanTypeValue && row.UseTypedInput)
                 {
                     <MudTextField T="string" @bind-Value="row.EditValue" Margin="Margin.Dense"
                                   Variant="Variant.Outlined" Placeholder="number" Style="min-width:120px;" />
