@@ -1,0 +1,15 @@
+#!/usr/bin/with-contenv bashio
+
+# Register a Home Assistant discovery message so the DSC Neo integration can
+# auto-configure itself against this add-on (host + WebSocket API port).
+bashio::log.info "Registering NeoHub discovery with Home Assistant..."
+discovery_config=$(jq -cn --arg host "$(hostname)" '{"host": $host, "port": 8080}')
+if bashio::discovery "neohub" "${discovery_config}" > /dev/null; then
+    bashio::log.info "Discovery registered; the DSC Neo integration can auto-configure."
+else
+    bashio::log.warning "Discovery registration failed; add the DSC Neo integration manually (host, port 8080)."
+fi
+
+bashio::log.info "Starting NeoHub..."
+cd /app || bashio::exit.nok "Failed to enter /app"
+exec dotnet /app/NeoHub.dll

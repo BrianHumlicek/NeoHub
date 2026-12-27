@@ -72,6 +72,10 @@
                         Panel is not connected.
                         <MudLink Href="@($"connections?expand={Uri.EscapeDataString(sessionId)}")" >Manage connection →</MudLink>
                     </MudText>
+                    @if (SessionMonitor.GetLastDisconnect(sessionId) is { } lastClose)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">@lastClose.Message</MudAlert>
+                    }
                 }
                 else if (session == null)
                 {
