@@ -88,8 +88,11 @@
                            Color="Color.Primary"
                            StartIcon="@Icons.Material.Filled.Send"
                            OnClick="SendAsync"
-                           Disabled="@(_isSending || string.IsNullOrEmpty(_sessionId))"
-                           Loading="@_isSending">
+                           Disabled="@(_isSending || string.IsNullOrEmpty(_sessionId))">
+                    @if (_isSending)
+                    {
+                        <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                    }
                     Send
                 </MudButton>
                 <MudButton Variant="Variant.Outlined"
@@ -397,7 +400,7 @@
             builder.AddAttribute(1, "Label", name);
             builder.AddAttribute(2, "Value", "(complex type)");
             builder.AddAttribute(3, "Variant", Variant.Outlined);
-            builder.AddAttribute(4, "Dense", true);
+            builder.AddAttribute(4, "Margin", Margin.Dense);
             builder.AddAttribute(5, "Disabled", true);
             builder.CloseComponent();
         }
@@ -420,7 +423,7 @@
             builder.AddAttribute(2, "Value", _stringValues.GetValueOrDefault(name, string.Empty));
             builder.AddAttribute(3, "ValueChanged", EventCallback.Factory.Create<string>(this, v => { _stringValues[name] = v; StateHasChanged(); }));
             builder.AddAttribute(4, "Variant", Variant.Outlined);
-            builder.AddAttribute(5, "Dense", true);
+            builder.AddAttribute(5, "Margin", Margin.Dense);
             if (helperText is not null) builder.AddAttribute(6, "HelperText", helperText);
             if (placeholder is not null) builder.AddAttribute(7, "Placeholder", placeholder);
             builder.CloseComponent();
