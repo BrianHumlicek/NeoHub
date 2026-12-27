@@ -41,13 +41,14 @@ namespace NeoHub.Services.Handlers
 
             // Any ready-status notification means the partition is disarmed.
             // This clears stale armed/arming state if the panel cancelled arming
-            // (e.g., door opened during exit delay).
+            // (e.g., door opened during exit delay), and ends any entry delay.
             partition.Status = PartitionStatus.Disarmed;
             partition.ExitDelayActive = false;
             partition.ExitDelayStartedAt = null;
             partition.ExitDelayDurationSeconds = 0;
             partition.ExitDelayAudible = false;
             partition.ExitDelayUrgent = false;
+            partition.EntryDelayActive = false;
 
             partition.LastUpdated = notification.ReceivedAt;
 

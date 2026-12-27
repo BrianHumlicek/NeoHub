@@ -20,21 +20,34 @@ namespace NeoHub.Services.Models
         public bool ExitDelayUrgent { get; set; }
 
         /// <summary>
+        /// Whether the partition is in entry delay. Kept separate from <see cref="Status"/> so the
+        /// armed mode is not lost. This does not expire with the countdown: it stays set until the
+        /// panel reports what happened next (disarm, ready status, or delay stopped).
+        /// </summary>
+        public bool EntryDelayActive { get; set; }
+
+        /// <summary>
         /// Whether the partition is in any armed state (including arming during exit delay).
+        /// Entry delay only runs on an armed partition, so it counts as armed even if the
+        /// armed mode is not known.
         /// </summary>
         public bool IsArmed => Status is PartitionStatus.ArmedAway
                                       or PartitionStatus.ArmedHome
                                       or PartitionStatus.ArmedNight
-                                      or PartitionStatus.Arming;
+                                      or PartitionStatus.Arming
+                                || EntryDelayActive;
 
         /// <summary>
-        /// The effective status, accounting for exit delay.
+        /// The effective status, accounting for exit and entry delay.
         /// During exit delay, this returns Arming regardless of the stored Status.
+        /// During entry delay, this returns Pending unless the partition is in alarm.
         /// </summary>
         public PartitionStatus EffectiveStatus =>
             ExitDelayActive && ExitDelayRemaining.HasValue && ExitDelayRemaining.Value > TimeSpan.Zero
                 ? PartitionStatus.Arming
-                : Status;
+                : EntryDelayActive && Status != PartitionStatus.Triggered
+                    ? PartitionStatus.Pending
+                    : Status;
 
         /// <summary>
         /// Returns the remaining exit delay time, or null if no delay is active.
