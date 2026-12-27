@@ -41,7 +41,8 @@ namespace NeoHub.Services.Handlers
             {
                 ArmingMode.Disarm => PartitionStatus.Disarmed,
                 ArmingMode.AwayArm or ArmingMode.AwayArmWithNoEntryDelay => PartitionStatus.ArmedAway,
-                ArmingMode.StayArm or ArmingMode.StayArmWithNoEntryDelay => PartitionStatus.ArmedHome,
+                ArmingMode.StayArm or ArmingMode.StayArmWithNoEntryDelay
+                    or ArmingMode.InstantStayArm => PartitionStatus.ArmedHome,
                 ArmingMode.NightArm or ArmingMode.NightArmWithNoEntryDelay => PartitionStatus.ArmedNight,
                 ArmingMode.ArmWithNoEntryDelay => PartitionStatus.ArmedAway,
                 _ => PartitionStatus.ArmedAway
