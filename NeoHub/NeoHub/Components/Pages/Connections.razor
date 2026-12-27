@@ -57,6 +57,12 @@
                             <MudText Typo="Typo.caption" Color="Color.Secondary">
                                 @GetConnectionSummary(conn, session)
                             </MudText>
+                            @if (!isConnected && SessionMonitor.GetLastDisconnect(conn.SessionId) is { } lastClose)
+                            {
+                                <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-1">
+                                    @lastClose.Message
+                                </MudAlert>
+                            }
                         </CardHeaderContent>
                         <CardHeaderActions>
                             <MudTooltip Text="View Logs">
