@@ -97,6 +97,7 @@ namespace NeoHub.Services
             }
 
             PanelCommandResult bypassResult;
+            PanelCommandResult exitResult;
             try
             {
                 bypassResult = await SendCommandAsync(sessionId, new SingleZoneBypassWrite
@@ -108,12 +109,12 @@ namespace NeoHub.Services
             }
             finally
             {
-                var exitResult = await SendCommandAsync(sessionId, new ConfigurationExit { Partition = partition });
+                exitResult = await SendCommandAsync(sessionId, new ConfigurationExit { Partition = partition });
                 if (!exitResult.Success)
                     _logger.LogWarning("Failed to exit config mode after bypass. {Error}", exitResult.ErrorMessage);
             }
 
-            return bypassResult;
+            return bypassResult.Success ? exitResult : bypassResult;
         }
 
         public async Task<PanelClockSyncResult> SyncPanelClockAsync(string sessionId, string masterCode, DateTime localTime)
