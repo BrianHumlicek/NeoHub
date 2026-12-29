@@ -20,36 +20,67 @@ namespace NeoHub.Services.Models
         public bool ExitDelayUrgent { get; set; }
 
         /// <summary>
+        /// Whether the partition is in entry delay. Kept separate from <see cref="Status"/> so the
+        /// armed mode is not lost. This does not expire with the countdown: it stays set until the
+        /// panel reports what happened next (disarm, ready status, or delay stopped).
+        /// </summary>
+        public bool EntryDelayActive { get; set; }
+
+        // Entry delay countdown, for display only. Not known when the delay was found by a status read.
+        public DateTime? EntryDelayStartedAt { get; set; }
+        public int EntryDelayDurationSeconds { get; set; }
+        public bool EntryDelayUrgent { get; set; }
+
+        public void ClearEntryDelay()
+        {
+            EntryDelayActive = false;
+            EntryDelayStartedAt = null;
+            EntryDelayDurationSeconds = 0;
+            EntryDelayUrgent = false;
+        }
+
+        /// <summary>
         /// Whether the partition is in any armed state (including arming during exit delay).
+        /// Entry delay only runs on an armed partition, so it counts as armed even if the
+        /// armed mode is not known.
         /// </summary>
         public bool IsArmed => Status is PartitionStatus.ArmedAway
                                       or PartitionStatus.ArmedHome
                                       or PartitionStatus.ArmedNight
-                                      or PartitionStatus.Arming;
+                                      or PartitionStatus.Arming
+                                || EntryDelayActive;
 
         /// <summary>
-        /// The effective status, accounting for exit delay.
+        /// The effective status, accounting for exit and entry delay.
         /// During exit delay, this returns Arming regardless of the stored Status.
+        /// During entry delay, this returns Pending unless the partition is in alarm.
         /// </summary>
         public PartitionStatus EffectiveStatus =>
             ExitDelayActive && ExitDelayRemaining.HasValue && ExitDelayRemaining.Value > TimeSpan.Zero
                 ? PartitionStatus.Arming
-                : Status;
+                : EntryDelayActive && Status != PartitionStatus.Triggered
+                    ? PartitionStatus.Pending
+                    : Status;
 
         /// <summary>
         /// Returns the remaining exit delay time, or null if no delay is active.
         /// </summary>
-        public TimeSpan? ExitDelayRemaining
-        {
-            get
-            {
-                if (!ExitDelayActive || !ExitDelayStartedAt.HasValue)
-                    return null;
+        public TimeSpan? ExitDelayRemaining =>
+            Remaining(ExitDelayActive, ExitDelayStartedAt, ExitDelayDurationSeconds);
 
-                var elapsed = DateTime.UtcNow - ExitDelayStartedAt.Value;
-                var remaining = TimeSpan.FromSeconds(ExitDelayDurationSeconds) - elapsed;
-                return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
-            }
+        /// <summary>
+        /// Returns the remaining entry delay time, or null if no delay is active or its length is not known.
+        /// </summary>
+        public TimeSpan? EntryDelayRemaining =>
+            Remaining(EntryDelayActive, EntryDelayStartedAt, EntryDelayDurationSeconds);
+
+        private static TimeSpan? Remaining(bool active, DateTime? startedAt, int durationSeconds)
+        {
+            if (!active || !startedAt.HasValue)
+                return null;
+
+            var remaining = TimeSpan.FromSeconds(durationSeconds) - (DateTime.UtcNow - startedAt.Value);
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
         }
     }
 }

@@ -316,10 +316,6 @@ namespace NeoHub.Services.Handlers
                 {
                     state.Status = PartitionStatus.Triggered;
                 }
-                else if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.EntryDelayInProgress))
-                {
-                    state.Status = PartitionStatus.Pending;
-                }
                 else if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.StayArmed))
                 {
                     state.Status = PartitionStatus.ArmedHome;
@@ -336,6 +332,12 @@ namespace NeoHub.Services.Handlers
                 {
                     state.Status = PartitionStatus.Disarmed;
                 }
+
+                // Tracked separately so the armed mode above is kept during entry delay
+                if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.EntryDelayInProgress))
+                    state.EntryDelayActive = true;
+                else
+                    state.ClearEntryDelay();
 
                 state.IsReady = !s1.HasFlag(ModulePartitionStatus.PartitionStatus1.Armed)
                     && (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.ReadyToArm)
@@ -359,7 +361,7 @@ namespace NeoHub.Services.Handlers
                 _panelState.UpdatePartition(sessionId, state);
 
                 _logger.LogDebug("Partition {Partition} Status1=0x{S1:X} Status2=0x{S2:X} → {Status}, IsReady={IsReady}",
-                    partitionNumber, (byte)s1, (byte)s2, state.Status, state.IsReady);
+                    partitionNumber, (byte)s1, (byte)s2, state.EffectiveStatus, state.IsReady);
             }
 
             _logger.LogInformation("Pulled initial partition status");
