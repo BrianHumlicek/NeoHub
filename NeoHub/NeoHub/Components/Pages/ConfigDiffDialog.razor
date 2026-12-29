@@ -61,8 +61,11 @@
         <MudButton OnClick="ApplyAsync"
                    Variant="Variant.Filled"
                    Color="Color.Primary"
-                   Disabled="@(!Diffs.Any() || _applying)"
-                   Loading="@_applying">
+                   Disabled="@(!Diffs.Any() || _applying)">
+            @if (_applying)
+            {
+                <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+            }
             Write @Diffs.Count Change@(Diffs.Count == 1 ? "" : "s") to Panel
         </MudButton>
     </DialogActions>
