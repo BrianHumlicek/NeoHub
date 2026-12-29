@@ -14,32 +14,16 @@
 <MudDialogProvider />
 <MudSnackbarProvider />
 
-@* Exit Delay Banner - Fixed position at top, above all content *@
+@* Exit / Entry Delay Banners - Fixed position at top, above all content *@
 @{
-    var allSessions = SessionManager.GetActiveSessions();
-    var activeDelays = allSessions
-        .SelectMany(sessionId =>
-        {
-            var session = PanelState.GetSession(sessionId);
-            if (session == null)
-                return Enumerable.Empty<(string SessionId, PartitionState Partition)>();
-
-            return session.Partitions.Values
-                .Where(p => p.ExitDelayActive && p.ExitDelayRemaining.HasValue && p.ExitDelayRemaining.Value > TimeSpan.Zero)
-                .Select(p => (SessionId: sessionId, Partition: p));
-        })
-        .OrderBy(item => item.Partition.ExitDelayRemaining)
-        .ToList();
+    var activeDelays = GetActiveDelays();
 }
 
 @for (int i = 0; i < activeDelays.Count; i++)
 {
-    var item = activeDelays[i];
-    var partition = item.Partition;
-    var sessionId = item.SessionId;
-    var remaining = partition.ExitDelayRemaining!.Value;
-    var severity = partition.ExitDelayUrgent ? Severity.Error : Severity.Warning;
-    var icon = partition.ExitDelayUrgent ? Icons.Material.Filled.Warning : Icons.Material.Filled.Timer;
+    var delay = activeDelays[i];
+    var severity = delay.Urgent ? Severity.Error : Severity.Warning;
+    var icon = delay.Urgent ? Icons.Material.Filled.Warning : Icons.Material.Filled.Timer;
     // Shortest delay (index 0) gets highest z-index
     var zIndex = 9999 + (activeDelays.Count - i);
 
@@ -50,12 +34,12 @@
               Icon="@icon">
         <div class="exit-delay-content">
             <MudText Typo="Typo.body2" Class="exit-delay-label">
-                <strong>P@(partition.PartitionNumber) Exit Delay</strong>
+                <strong>P@(delay.PartitionNumber) @delay.Label</strong>
             </MudText>
             <MudText Typo="Typo.h4" Class="exit-delay-timer">
-                @remaining.ToString(@"mm\:ss")
+                @delay.Remaining.ToString(@"mm\:ss")
             </MudText>
-            @if (partition.ExitDelayUrgent)
+            @if (delay.Urgent)
             {
                 <MudText Typo="Typo.body2" Class="exit-delay-urgent">
                     URGENT
@@ -91,6 +75,7 @@
     private Timer? _refreshTimer;
     private bool _isBeeping = false;
     private bool _wasUrgent = false;
+    private bool _bannerShown = false;
     private CancellationTokenSource _cts = new();
 
     protected override void OnInitialized()
@@ -102,11 +87,14 @@
         {
             _ = SafeInvokeAsync(async () =>
             {
-                var hasActiveDelay = HasActiveExitDelay();
-                await UpdateExitDelayBeepAsync(hasActiveDelay, _cts.Token);
+                await UpdateExitDelayBeepAsync(HasActiveExitDelay(), _cts.Token);
 
-                if (hasActiveDelay && !_cts.Token.IsCancellationRequested)
+                // Render once more after the last delay runs out, so its banner is removed.
+                // The panel sends nothing when an entry delay expires.
+                var hasActiveDelay = GetActiveDelays().Count > 0;
+                if ((hasActiveDelay || _bannerShown) && !_cts.Token.IsCancellationRequested)
                     StateHasChanged();
+                _bannerShown = hasActiveDelay;
             });
         }, null, TimeSpan.Zero, TimeSpan.FromSeconds(1));
     }
@@ -141,6 +129,23 @@
         {
             // Renderer is no longer available
         }
+    }
+
+    private record DelayBanner(byte PartitionNumber, string Label, TimeSpan Remaining, bool Urgent);
+
+    /// <summary>Running exit and entry delays in all active sessions, shortest first.</summary>
+    private List<DelayBanner> GetActiveDelays()
+    {
+        return SessionManager.GetActiveSessions()
+            .SelectMany(sessionId => PanelState.GetSession(sessionId)?.Partitions.Values ?? Enumerable.Empty<PartitionState>())
+            .SelectMany(p => new[]
+            {
+                new DelayBanner(p.PartitionNumber, "Exit Delay", p.ExitDelayRemaining ?? TimeSpan.Zero, p.ExitDelayUrgent),
+                new DelayBanner(p.PartitionNumber, "Entry Delay", p.EntryDelayRemaining ?? TimeSpan.Zero, p.EntryDelayUrgent)
+            })
+            .Where(d => d.Remaining > TimeSpan.Zero)
+            .OrderBy(d => d.Remaining)
+            .ToList();
     }
 
     private bool HasActiveExitDelay()

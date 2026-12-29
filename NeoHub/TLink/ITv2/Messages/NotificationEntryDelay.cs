@@ -27,11 +27,11 @@ namespace DSC.TLink.ITv2.Messages
     /// Wire format (payload after the command word, no CommandSequence):
     ///   [CompactInteger Partition][Status:1 byte][CompactInteger DurationInSeconds]
     ///
-    /// Derived from the CrossFire/victor DSC-Neo server's EntryDelayNotificationMessage (V129).
-    /// Layout is server-confirmed; live-panel behaviour tracked in NeoHub issue #50 (entry delay
-    /// never surfaced as Pending because no live handler sets it). This record is the missing
-    /// message type; wiring a handler that maps it to PartitionStatus.Pending is the app-layer
-    /// follow-up.
+    /// Live captures from NeoHub issue #50 (HS2032 1.37 / TL280E 5.51, 30 s entry delay):
+    ///   01-01-01-01-1E  door opened, normal entry delay, 30 s
+    ///   01-01-03-01-0A  20 s later, urgency, 10 s left
+    /// Unlike exit delay, Status is an enum rather than flags (0x80 is never set). No stopped message
+    /// was seen on disarm; the disarm notification is what ended the delay.
     /// </summary>
     [ITv2Command(ITv2Command.Notification_Entry_Delay)]
     public record NotificationEntryDelay : IMessageData
@@ -47,6 +47,11 @@ namespace DSC.TLink.ITv2.Messages
         [IgnoreProperty]
         public bool IsActive => Status != EntryDelayStatusEnum.EntryDelayStopped
                              && Status != EntryDelayStatusEnum.Unknown;
+
+        /// <summary>The final seconds of the delay (last 10 s in the captures).</summary>
+        [IgnoreProperty]
+        public bool IsUrgent => Status is EntryDelayStatusEnum.EntryDelayUrgency
+                                       or EntryDelayStatusEnum.EntryDelayUrgencyWithAlarmsInMemory;
 
         [IgnoreProperty]
         public bool HasAlarmsInMemory => Status == EntryDelayStatusEnum.EntryDelayUrgencyWithAlarmsInMemory;
