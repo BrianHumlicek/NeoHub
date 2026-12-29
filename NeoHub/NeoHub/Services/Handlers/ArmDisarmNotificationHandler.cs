@@ -48,7 +48,7 @@ namespace NeoHub.Services.Handlers
             };
 
             // A disarm or a new arm both mean any previous entry delay is over
-            partition.EntryDelayActive = false;
+            partition.ClearEntryDelay();
 
             // Clear exit delay state when disarming
             if (msg.ArmMode == ArmingMode.Disarm)

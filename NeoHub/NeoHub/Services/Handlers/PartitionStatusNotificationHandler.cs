@@ -48,7 +48,7 @@ namespace NeoHub.Services.Handlers
             partition.ExitDelayDurationSeconds = 0;
             partition.ExitDelayAudible = false;
             partition.ExitDelayUrgent = false;
-            partition.EntryDelayActive = false;
+            partition.ClearEntryDelay();
 
             partition.LastUpdated = notification.ReceivedAt;
 

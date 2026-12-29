@@ -26,6 +26,19 @@ namespace NeoHub.Services.Models
         /// </summary>
         public bool EntryDelayActive { get; set; }
 
+        // Entry delay countdown, for display only. Not known when the delay was found by a status read.
+        public DateTime? EntryDelayStartedAt { get; set; }
+        public int EntryDelayDurationSeconds { get; set; }
+        public bool EntryDelayUrgent { get; set; }
+
+        public void ClearEntryDelay()
+        {
+            EntryDelayActive = false;
+            EntryDelayStartedAt = null;
+            EntryDelayDurationSeconds = 0;
+            EntryDelayUrgent = false;
+        }
+
         /// <summary>
         /// Whether the partition is in any armed state (including arming during exit delay).
         /// Entry delay only runs on an armed partition, so it counts as armed even if the
@@ -52,17 +65,22 @@ namespace NeoHub.Services.Models
         /// <summary>
         /// Returns the remaining exit delay time, or null if no delay is active.
         /// </summary>
-        public TimeSpan? ExitDelayRemaining
-        {
-            get
-            {
-                if (!ExitDelayActive || !ExitDelayStartedAt.HasValue)
-                    return null;
+        public TimeSpan? ExitDelayRemaining =>
+            Remaining(ExitDelayActive, ExitDelayStartedAt, ExitDelayDurationSeconds);
 
-                var elapsed = DateTime.UtcNow - ExitDelayStartedAt.Value;
-                var remaining = TimeSpan.FromSeconds(ExitDelayDurationSeconds) - elapsed;
-                return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
-            }
+        /// <summary>
+        /// Returns the remaining entry delay time, or null if no delay is active or its length is not known.
+        /// </summary>
+        public TimeSpan? EntryDelayRemaining =>
+            Remaining(EntryDelayActive, EntryDelayStartedAt, EntryDelayDurationSeconds);
+
+        private static TimeSpan? Remaining(bool active, DateTime? startedAt, int durationSeconds)
+        {
+            if (!active || !startedAt.HasValue)
+                return null;
+
+            var remaining = TimeSpan.FromSeconds(durationSeconds) - (DateTime.UtcNow - startedAt.Value);
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
         }
     }
 }

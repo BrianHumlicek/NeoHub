@@ -72,6 +72,36 @@ public class EntryDelayStateTests
     }
 
     [Fact]
+    public async Task Countdown_follows_each_notification_and_ends_on_disarm()
+    {
+        await Arm(ArmingMode.AwayArm);
+
+        await EntryDelay(EntryDelayStatusEnum.NormalEntryDelay, 30);
+        Assert.InRange(Partition.EntryDelayRemaining!.Value.TotalSeconds, 25, 30);
+        Assert.False(Partition.EntryDelayUrgent);
+
+        await EntryDelay(EntryDelayStatusEnum.EntryDelayUrgency, 10);
+        Assert.InRange(Partition.EntryDelayRemaining!.Value.TotalSeconds, 5, 10);
+        Assert.True(Partition.EntryDelayUrgent);
+
+        await Arm(ArmingMode.Disarm);
+        Assert.Null(Partition.EntryDelayRemaining);
+        Assert.False(Partition.EntryDelayUrgent);
+    }
+
+    [Fact]
+    public async Task Stays_pending_after_the_countdown_runs_out()
+    {
+        await Arm(ArmingMode.AwayArm);
+        await EntryDelay(EntryDelayStatusEnum.EntryDelayUrgency, 10);
+
+        Partition.EntryDelayStartedAt = DateTime.UtcNow.AddSeconds(-11);
+
+        Assert.Equal(TimeSpan.Zero, Partition.EntryDelayRemaining);
+        Assert.Equal(PartitionStatus.Pending, Partition.EffectiveStatus);
+    }
+
+    [Fact]
     public async Task Stopped_returns_to_the_armed_mode()
     {
         await Arm(ArmingMode.StayArm);

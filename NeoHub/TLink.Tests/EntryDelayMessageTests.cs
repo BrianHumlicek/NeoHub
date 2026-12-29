@@ -39,6 +39,7 @@ public class EntryDelayMessageTests
         Assert.Equal(30, msg.DurationInSeconds);
         Assert.Equal(TimeSpan.FromSeconds(30), msg.Duration);
         Assert.True(msg.IsActive);
+        Assert.False(msg.IsUrgent);
         Assert.False(msg.HasAlarmsInMemory);
     }
 
@@ -51,6 +52,7 @@ public class EntryDelayMessageTests
         Assert.Equal(NotificationEntryDelay.EntryDelayStatusEnum.EntryDelayUrgency, msg.Status);
         Assert.Equal(10, msg.DurationInSeconds);
         Assert.True(msg.IsActive);
+        Assert.True(msg.IsUrgent);
         Assert.False(msg.HasAlarmsInMemory);
     }
 

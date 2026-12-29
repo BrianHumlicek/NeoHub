@@ -38,7 +38,19 @@ namespace NeoHub.Services.Handlers
             var partition = _service.GetPartition(sessionId, (byte)msg.Partition)
                 ?? new PartitionState { PartitionNumber = (byte)msg.Partition };
 
-            partition.EntryDelayActive = msg.IsActive;
+            if (msg.IsActive)
+            {
+                // Each notification carries the time left, so it restarts the countdown
+                partition.EntryDelayActive = true;
+                partition.EntryDelayStartedAt = DateTime.UtcNow;
+                partition.EntryDelayDurationSeconds = msg.DurationInSeconds;
+                partition.EntryDelayUrgent = msg.IsUrgent;
+            }
+            else
+            {
+                partition.ClearEntryDelay();
+            }
+
             partition.LastUpdated = notification.ReceivedAt;
 
             _service.UpdatePartition(sessionId, partition);

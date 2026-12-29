@@ -334,7 +334,10 @@ namespace NeoHub.Services.Handlers
                 }
 
                 // Tracked separately so the armed mode above is kept during entry delay
-                state.EntryDelayActive = s1.HasFlag(ModulePartitionStatus.PartitionStatus1.EntryDelayInProgress);
+                if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.EntryDelayInProgress))
+                    state.EntryDelayActive = true;
+                else
+                    state.ClearEntryDelay();
 
                 state.IsReady = !s1.HasFlag(ModulePartitionStatus.PartitionStatus1.Armed)
                     && (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.ReadyToArm)

@@ -48,6 +48,11 @@ namespace DSC.TLink.ITv2.Messages
         public bool IsActive => Status != EntryDelayStatusEnum.EntryDelayStopped
                              && Status != EntryDelayStatusEnum.Unknown;
 
+        /// <summary>The final seconds of the delay (last 10 s in the captures).</summary>
+        [IgnoreProperty]
+        public bool IsUrgent => Status is EntryDelayStatusEnum.EntryDelayUrgency
+                                       or EntryDelayStatusEnum.EntryDelayUrgencyWithAlarmsInMemory;
+
         [IgnoreProperty]
         public bool HasAlarmsInMemory => Status == EntryDelayStatusEnum.EntryDelayUrgencyWithAlarmsInMemory;
 
